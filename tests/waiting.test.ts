@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { closingSentences, pointsToThread, refersToBodo, waitingPhrase } from "../src/server/waiting";
+import { closingSentences, pointsToThread, refersToBodo, splitQuestion, waitingPhrase } from "../src/server/waiting";
 import { snippet } from "../src/t3/reader";
 import { extractMessagesFromShow, latestAssistantMessage } from "../src/web/utils";
 
@@ -70,6 +70,41 @@ test("catches questions followed by option lists or file references without flag
   ]) {
     expect(waitingPhrase(t)).toBeNull();
   }
+});
+
+test("splitQuestion keeps short asks whole and splits long reports into question + details", () => {
+  expect(splitQuestion("PR #446 is green. Want me to merge it?")).toEqual({
+    summary: "PR #446 is green. Want me to merge it?",
+    details: null,
+  });
+
+  const longReport = [
+    "All 7 scheduled tasks are healthy and running on time.",
+    "",
+    "### 1. Cap review loops on UI PRs",
+    "- PR #2372 spun through 33 rounds of review.",
+    "",
+    "### 2. Rotate large append-only ledgers",
+    "- monitor-ledger.md is 11 MB and read every 15 minutes.",
+    "",
+    "Want me to apply any of these (#1 and #2 are quick wins)?",
+  ].join("\n");
+  const split = splitQuestion(longReport);
+  expect(split.summary).toBe("Want me to apply any of these (#1 and #2 are quick wins)?");
+  expect(split.details).toContain("### 1. Cap review loops on UI PRs");
+  expect(split.details).not.toContain("Want me to apply any of these");
+
+  const withTrailingChoices = [
+    "Finished auditing all 5 services and verified each rollout path across mac-studio, mbp-16, and linux-cag with zero pending errors or dirty branches.",
+    "Migration notes and smoke receipts are saved under ~/.matteros-ops/audit-20261215 with full logs.",
+    "",
+    "Which option do you want?",
+    "1. Ship now",
+    "2. Hold until Monday",
+  ].join("\n");
+  const choiceSplit = splitQuestion(withTrailingChoices);
+  expect(choiceSplit.summary).toBe("Which option do you want?\n1. Ship now\n2. Hold until Monday");
+  expect(choiceSplit.details).toContain("Finished auditing all 5 services");
 });
 
 test("refersToBodo identifies messages that point at a Bodo post", () => {

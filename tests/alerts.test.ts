@@ -588,18 +588,19 @@ describe("T3LocalReader direct-human detection and stable stop fields", () => {
     }
   });
 
-  test("stopped thread Needs You card carries latestMessageFull without cutting off the middle", () => {
+  test("stopped thread Needs You card puts the short question up front and tucks long context into details", () => {
     const db = new BoardDb(":memory:");
     const hub = new BoardHub(db, { hubHost: "studio", boardUrl: "http://127.0.0.1:3333" });
     try {
-      const full = [
+      const context = [
         "Yep — **Fable hit 100% on both `mbp-16` accounts** overnight, which is why [🎻 mos orchestrator](t3-thread://v2/env-1/t-mos) stalled.",
         "",
         "- Swap `mos-orchestrator` onto Sonnet",
         "- Swap `shape-orchestrator` onto Codex",
-        "",
-        "Want me to make those swaps now?",
+        "- Keep all other active threads running as-is until the next renewal window",
       ].join("\n");
+      const ask = "Want me to make those swaps now?";
+      const full = `${context}\n\n${ask}`;
       const now = new Date().toISOString();
       hub.syncT3Node({
         host: "studio",
@@ -619,7 +620,9 @@ describe("T3LocalReader direct-human detection and stable stop fields", () => {
         ],
       });
       const item = hub.getState().needsYou.find((i) => i.kind === "t3-request" && i.threadId === "t-full");
-      expect(item?.message).toBe(full);
+      expect(item?.kind).toBe("t3-request");
+      expect(item?.message).toBe(ask);
+      expect(item?.kind === "t3-request" ? item.details : null).toBe(context);
     } finally {
       hub.stop();
       db.close();

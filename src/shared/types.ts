@@ -272,6 +272,7 @@ export type NeedsYouItem =
       state: "needs-you";
       title: string;
       message: string;
+      details?: string | null;
       createdAt: string;
       threadId: string;
       t3Url: string | null;
@@ -287,6 +288,7 @@ export type NeedsYouItem =
       state: "needs-you";
       title: string;
       message: string;
+      details?: string | null;
       createdAt: string;
       runId: string;
       waitName: string;

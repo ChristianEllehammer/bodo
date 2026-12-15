@@ -159,7 +159,7 @@ function CodeBlock({ code }: { code: string }) {
  * message text can never inject HTML.
  */
 const INLINE =
-  /(`+)([^`\n]+?)\1(?!`)|\*\*([^*\n]+)\*\*|\[([^\]\n]+)\]\(((?:https?:\/\/|t3-thread:\/\/|t3code:\/\/)[^\s)]+)\)|(https?:\/\/[^\s<>"'`]+)/g;
+  /(`+)([^`\n]+?)\1(?!`)|\*\*([^*\n]+)\*\*|\[([^\]\n]+)\]\(((?:https?:\/\/|t3-thread:\/\/|t3code:\/\/)[^\s)]+)\)|\[([^\]\n]+)\]\((?:file:\/\/\/|\/)[^\s)]+\)|(https?:\/\/[^\s<>"'`]+)/g;
 
 function ExternalLink({ href, children }: { href: string; children: React.ReactNode }) {
   const props =
@@ -204,9 +204,19 @@ function renderInline(text: string): React.ReactNode[] {
           {m[4]}
         </ExternalLink>
       );
+    } else if (m[6] !== undefined) {
+      // Local filesystem links (`[BOARD.md](/Users/...)`) can't open on phones: show just the clean label.
+      out.push(
+        <code
+          key={key}
+          className="rounded-sm bg-foreground/6 px-1 py-px font-mono text-[0.92em] text-foreground box-decoration-clone"
+        >
+          {m[6]}
+        </code>
+      );
     } else {
       // Trailing punctuation belongs to the sentence, and ")" only when unbalanced.
-      let url = m[6]!.replace(/[.,;:!?*]+$/, "");
+      let url = m[7]!.replace(/[.,;:!?*]+$/, "");
       if (url.endsWith(")") && !url.includes("(")) url = url.slice(0, -1);
       end = m.index + url.length;
       out.push(
@@ -339,7 +349,15 @@ export function ClampedMarkdown({
         <Markdown text={text} />
       </div>
       {expanded && details && (
-        <Markdown text={details} className="mt-2 text-[15px] leading-normal text-muted-foreground" />
+        <div
+          className={cn(
+            "mt-2",
+            details.length > 320 &&
+              "subtle-scroll max-h-64 overflow-y-auto overscroll-contain rounded-lg bg-background/70 px-3 py-2 ring-1 ring-border/60 dark:bg-card/70"
+          )}
+        >
+          <Markdown text={details} className="text-[14px] leading-normal text-muted-foreground" />
+        </div>
       )}
       {((open === undefined && (overflows || expanded || details)) || (expanded && details)) && (
         <div className="mt-0.5 flex items-center gap-2">

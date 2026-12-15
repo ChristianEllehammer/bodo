@@ -302,7 +302,7 @@ export function NeedsYou({ items, multiHost, onRefresh, defer }: NeedsYouProps) 
         ) : (
           <ClampedMarkdown
             text={item.message}
-            details={item.kind === "post" ? item.details : null}
+            details={item.kind === "post" || item.kind === "t3-request" ? (item.details ?? null) : null}
             label={`from ${item.actor}`}
             hotkey
             className={cn(

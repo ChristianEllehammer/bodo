@@ -18,7 +18,7 @@ import { RexWatchers } from "./rex";
 import type { Peer } from "./peers";
 import { executeLocalT3Action } from "../t3/actions";
 import type { PushSender } from "./push";
-import { closingSentences, refersToBodo, waitingPhrase } from "./waiting";
+import { closingSentences, refersToBodo, splitQuestion, waitingPhrase } from "./waiting";
 import {
   sendWebhook,
   summarizePost,
@@ -237,6 +237,8 @@ export class BoardHub {
             });
           }
           if (t.runStatus === "waiting" && t.pendingRequests.length === 0) {
+            const raw = t.latestMessageFull || t.latestMessage || "Thread is waiting for your input";
+            const { summary, details } = splitQuestion(raw);
             needsYou.push({
               id: `t3wait:${t.host}:${t.id}`,
               kind: "t3-request",
@@ -246,7 +248,8 @@ export class BoardHub {
               actor: `T3/${t.provider}`,
               state: "needs-you",
               title: t.title,
-              message: t.latestMessageFull || t.latestMessage || "Thread is waiting for your input",
+              message: summary,
+              details,
               createdAt: t.updatedAt,
               threadId: t.id,
               t3Url: t.t3Url,
@@ -271,6 +274,9 @@ export class BoardHub {
               sawGracedStop = true;
             } else {
               // The agent ended its turn on a question in T3 and never asked on the board.
+              const split = t.latestMessageFull
+                ? splitQuestion(t.latestMessageFull)
+                : { summary: closingSentences(t.latestMessage!), details: null };
               needsYou.push({
                 id: stopId,
                 kind: "t3-request",
@@ -280,7 +286,8 @@ export class BoardHub {
                 actor: `T3/${t.provider}`,
                 state: "needs-you",
                 title: t.title,
-                message: t.latestMessageFull || closingSentences(t.latestMessage!),
+                message: split.summary,
+                details: split.details,
                 createdAt: t.latestMessageAt || t.updatedAt,
                 threadId: t.id,
                 t3Url: t.t3Url,

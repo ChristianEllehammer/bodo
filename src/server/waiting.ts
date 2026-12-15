@@ -67,6 +67,60 @@ export function waitingPhrase(text: string): string | null {
   return null;
 }
 
+const COMPACT_CARD_MAX = 280;
+
+/**
+ * Splits a long T3 thread reply into a scannable 1–2 line question for the Needs You card
+ * (`summary`) and the preceding context (`details`, tucked behind `More`). Short replies
+ * stay whole with `details: null`.
+ */
+export function splitQuestion(text: string): { summary: string; details: string | null } {
+  const trimmed = text.trim();
+  if (!trimmed || trimmed.length <= COMPACT_CARD_MAX) {
+    return { summary: trimmed, details: null };
+  }
+
+  const lines = trimmed.split(/\r?\n/);
+  // Strip trailing blank lines
+  while (lines.length > 0 && !lines.at(-1)!.trim()) lines.pop();
+
+  // Walk back past any short trailing option/reference lines right below the question
+  let end = lines.length - 1;
+  let trailingLines = 0;
+  while (end > 0 && trailingLines < 8 && TRAILING_OPTION_OR_REF.test(lines[end]!.trim())) {
+    end--;
+    trailingLines++;
+  }
+  // Skip blank lines between the lead question and a trailing option list
+  let leadIdx = end;
+  while (leadIdx > 0 && !lines[leadIdx]!.trim()) leadIdx--;
+
+  const lead = lines[leadIdx]?.trim() ?? "";
+  const isTrailingListAsk =
+    trailingLines > 0 &&
+    !/^#{1,6}\s+/.test(lead) &&
+    (TRAILING_QUESTION.test(lead) || waitingPhrase(lead) !== null);
+
+  let splitAt: number;
+  if (isTrailingListAsk) {
+    splitAt = leadIdx;
+  } else {
+    // Otherwise take the final non-empty paragraph (from the last blank line to the end)
+    splitAt = lines.length - 1;
+    while (splitAt > 0 && lines[splitAt - 1]!.trim() !== "") splitAt--;
+  }
+
+  const candidate = lines.slice(splitAt).join("\n").trim();
+  const prefix = lines.slice(0, splitAt).join("\n").trim();
+
+  if (candidate && prefix && candidate.length <= 360) {
+    return { summary: candidate, details: prefix };
+  }
+
+  // Single long paragraph or oversized closing block: pull closing sentences up front, keep full context in details
+  return { summary: closingSentences(trimmed, 220), details: trimmed };
+}
+
 /** The closing sentences of `text`, up to about `max` characters: where an agent puts its question. */
 export function closingSentences(text: string, max = 140): string {
   const flat = text.trim().replace(/\s+/g, " ");
