@@ -8,10 +8,20 @@ const WAITING = [
   /\bok(?:ay)? to (?:merge|ship|deploy|push|proceed)\b/i,
   /\byour call\b/i,
   /\b(?:want|would you like) me to\b/i,
+  /\b(?:do you want|would you like) to\b/i,
   /\b(?:should|shall) I\b/i,
+  /\b(?:pick|choose) (?:one|an option|which)\b/i,
+  /\bwhich (?:one|option|approach|way) (?:do you|would you|should)\b/i,
+  /(?<!\b(?:not|never|no|don'?t|do not|didn'?t|did not)\s+)\bplease (?:sign in|log in|approve|confirm|reply|pick|choose)\b/i,
   /\blet me know\b/i,
   /(?<!\b(?:nothing|no|not|never|none|doesn'?t|does not|don'?t|do not|won'?t|will not)\s+)\bneeds? your (?:approval|ok|okay|review|sign-?off|input|decision)\b/i,
 ];
+
+const TRAILING_QUESTION = /\?[\s"')\]}\p{Extended_Pictographic}]*$/u;
+const TRAILING_OPTION_OR_REF =
+  /^(?:(?:[-*•]|\d+[.)])\s+|(?:files?|links?|see|refs?|paths?)\s*:|\[[^\]]+\]\([^)]+\)$)/i;
+const DIRECT_ASK_CUE =
+  /\b(?:you|your|want|prefer|which|should|shall|ok|okay|ready|pick|choose|like|merge|ship|push|deploy|apply|keep|hold|proceed|continue|look right|looks? good|sound good|work for)\b/i;
 
 // Messages that explicitly say the open question/decision is already on Bodo (so t3stop
 // should not synthesize a duplicate choiceless T3-waiting card for it).
@@ -36,7 +46,24 @@ export function waitingPhrase(text: string): string | null {
     if (m) return m[0];
   }
   // A closing question, ignoring trailing quotes, brackets and emoji.
-  if (/\?[\s"')\]}\p{Extended_Pictographic}]*$/u.test(plain)) return "?";
+  if (TRAILING_QUESTION.test(plain)) return "?";
+  // A direct question followed only by a short trailing list of choices or file/link references.
+  const lines = plain
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  let i = lines.length - 1;
+  let skipped = 0;
+  while (i > 0 && skipped < 8 && TRAILING_OPTION_OR_REF.test(lines[i]!)) {
+    i--;
+    skipped++;
+  }
+  if (skipped > 0) {
+    const lead = lines[i]!;
+    if (!/^#{1,6}\s+/.test(lead) && TRAILING_QUESTION.test(lead) && DIRECT_ASK_CUE.test(lead)) {
+      return "?";
+    }
+  }
   return null;
 }
 

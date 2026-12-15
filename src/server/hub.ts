@@ -176,16 +176,12 @@ export class BoardHub {
       const online = nowMs - syncedMs <= this.nodeOnlineTtlSeconds * 1000;
       const threads = node.payload.threads || [];
 
-      const relevantThreads = threads.filter((t) => {
+      const matchingThreads = threads.filter((t) => {
         if (filter?.host && t.host !== filter.host) return false;
         if (filter?.repo && t.projectTitle.toLowerCase() !== filter.repo.toLowerCase()) {
           return false;
         }
-        const isLive =
-          online &&
-          (ACTIVE_RUN_STATUSES.has(t.runStatus) || t.pendingRequests.length > 0);
-        const isRecent = Date.parse(t.updatedAt) >= activeCutoffMs;
-        return isLive || isRecent;
+        return true;
       });
 
       const activeCount = online
@@ -207,14 +203,20 @@ export class BoardHub {
         projects: node.payload.projects,
       });
 
-      for (const t of relevantThreads) {
-        const normalized: T3Thread = online
-          ? t
-          : {
-              ...t,
-              runStatus: ACTIVE_RUN_STATUSES.has(t.runStatus) ? "idle" : t.runStatus,
-            };
-        t3Threads.push(normalized);
+      for (const t of matchingThreads) {
+        const isLive =
+          online &&
+          (ACTIVE_RUN_STATUSES.has(t.runStatus) || t.pendingRequests.length > 0);
+        const isRecent = Date.parse(t.updatedAt) >= activeCutoffMs;
+        if (isLive || isRecent) {
+          const normalized: T3Thread = online
+            ? t
+            : {
+                ...t,
+                runStatus: ACTIVE_RUN_STATUSES.has(t.runStatus) ? "idle" : t.runStatus,
+              };
+          t3Threads.push(normalized);
+        }
 
         if (online) {
           for (const req of t.pendingRequests) {
@@ -254,7 +256,7 @@ export class BoardHub {
             t.runStatus === "completed" &&
             t.pendingRequests.length === 0 &&
             !t.isSubagent &&
-            !t.parentThreadId &&
+            !isSubagentThreadId(t.id) &&
             !askedOnBoard.has(t.id) &&
             !answeredAfterStop(resolvedOnBoard.get(t.id), t.latestMessageAt || t.updatedAt) &&
             (t.latestMessageFull || t.latestMessage) &&
@@ -1214,6 +1216,11 @@ export class BoardHub {
       // Non-fatal
     }
   }
+}
+
+/** Defense-in-depth check so delegated/subagent thread IDs never surface as t3stop even from older relays. */
+function isSubagentThreadId(id: string): boolean {
+  return /^thread:(?:delegated|subagent)/i.test(id);
 }
 
 /**

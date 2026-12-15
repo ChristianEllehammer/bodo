@@ -52,6 +52,26 @@ test("describing waiting or negating it is not waiting", () => {
   expect(waitingPhrase("Docs are built. Waiting for your review.")).not.toBeNull();
 });
 
+test("catches questions followed by option lists or file references without flagging FAQ headers", () => {
+  for (const t of [
+    "Which option do you want?\n1. Ship now\n2. Hold until Monday",
+    "How should we proceed?\n- Merge PR #42\n- Keep as draft",
+    "Does this wording look right?\nFiles: /Users/brijr/Projects/app/copy.ts",
+    "Please sign in to Milo through Aside so I can continue.",
+    "Pick one:\n- Option A\n- Option B",
+  ]) {
+    expect(waitingPhrase(t)).not.toBeNull();
+  }
+  for (const t of [
+    "### Why did mbp-cag overload?\n- Orphaned Chrome\n- 3 reviews",
+    "What changed?\n- Fixed bug A\n- Fixed bug B",
+    "What changed?\n- Fixed bug A\n\nAll tests pass and it is live.",
+    "You do not need to sign in again.",
+  ]) {
+    expect(waitingPhrase(t)).toBeNull();
+  }
+});
+
 test("refersToBodo identifies messages that point at a Bodo post", () => {
   for (const t of [
     "Nothing else is affected. Draft PR #106 is still waiting on your answer on Bodo.",

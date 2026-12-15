@@ -324,15 +324,19 @@ test("a T3 thread that stopped on a question shows in Needs you until it is aske
       }),
       b.thread("finished", { runStatus: "completed", latestMessage: "Shipped, CI is green." }),
       b.thread("stale", { runStatus: "completed", latestMessage: "Merge it?", updatedAt: old }),
-      b.thread("child", { runStatus: "completed", latestMessage: "Merge it?", parentThreadId: "asks" }),
+      b.thread("child", { runStatus: "completed", latestMessage: "Merge it?", isSubagent: true, parentThreadId: "asks" }),
+      b.thread("thread:delegated-task:sub1", { runStatus: "completed", latestMessage: "Merge it?", parentThreadId: "asks" }),
+      b.thread("fork", { runStatus: "completed", latestMessage: "Apply #1 and #3?", parentThreadId: "asks" }),
       b.thread("stopped", { runStatus: "interrupted", latestMessage: "Should I keep going?" }),
     ]);
     const stops = () => b.hub.getState().needsYou.filter((i) => i.id.startsWith("t3stop:"));
-    expect(stops().map((i) => i.kind === "t3-request" && i.threadId)).toEqual(["asks"]);
-    expect(stops()[0]!.message).toBe("…Preview is up. Roll it out to the other pages?");
+    expect(stops().map((i) => i.kind === "t3-request" && i.threadId).sort()).toEqual(["asks", "fork"]);
+    expect(stops().find((i) => i.kind === "t3-request" && i.threadId === "asks")!.message).toBe(
+      "…Preview is up. Roll it out to the other pages?"
+    );
 
     await b.ask({ threadId: "asks", message: "Roll out the docs layout?" });
-    expect(stops()).toHaveLength(0);
+    expect(stops().map((i) => i.kind === "t3-request" && i.threadId)).toEqual(["fork"]);
   } finally {
     b.stop();
   }

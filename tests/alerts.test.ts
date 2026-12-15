@@ -677,6 +677,72 @@ describe("T3LocalReader direct-human detection and stable stop fields", () => {
     }
   });
 
+  test("forked user threads and >90m unanswered stops inside the 6h window still surface in Needs you", () => {
+    const db = new BoardDb(":memory:");
+    const hub = new BoardHub(db, {
+      hubHost: "studio",
+      boardUrl: "http://127.0.0.1:3333",
+      t3ActiveWindowMinutes: 90,
+    });
+    try {
+      const now = Date.now();
+      const twoHoursAgo = new Date(now - 2 * 3600_000).toISOString();
+      const sevenHoursAgo = new Date(now - 7 * 3600_000).toISOString();
+      hub.syncT3Node({
+        host: "mbp-16",
+        t3Url: null,
+        relayUrl: null,
+        projects: [],
+        workflowQuestions: [],
+        threads: [
+          makeThread("fork-2h", {
+            host: "mbp-16",
+            isSubagent: false,
+            parentThreadId: "mos-orch",
+            runStatus: "completed",
+            latestMessage: "Want me to apply #1, #3, and #5?",
+            latestMessageFull: "Want me to apply #1, #3, and #5?",
+            latestMessageId: "m-fork-2h",
+            latestMessageAt: twoHoursAgo,
+            updatedAt: twoHoursAgo,
+          }),
+          makeThread("subagent-2h", {
+            host: "mbp-16",
+            isSubagent: true,
+            parentThreadId: "mos-orch",
+            runStatus: "completed",
+            latestMessage: "Should I merge?",
+            latestMessageFull: "Should I merge?",
+            latestMessageId: "m-sub-2h",
+            latestMessageAt: twoHoursAgo,
+            updatedAt: twoHoursAgo,
+          }),
+          makeThread("fork-7h-expired", {
+            host: "mbp-16",
+            isSubagent: false,
+            parentThreadId: "mos-orch",
+            runStatus: "completed",
+            latestMessage: "Want me to merge?",
+            latestMessageFull: "Want me to merge?",
+            latestMessageId: "m-fork-7h",
+            latestMessageAt: sevenHoursAgo,
+            updatedAt: sevenHoursAgo,
+          }),
+        ],
+      });
+      const state = hub.getState();
+      const stopThreadIds = state.needsYou
+        .filter((i) => i.id.startsWith("t3stop:"))
+        .map((i) => (i.kind === "t3-request" ? i.threadId : null));
+      expect(stopThreadIds).toEqual(["fork-2h"]);
+      // Still kept out of now.t3Threads because it's older than the 90m recent window
+      expect(state.now.t3Threads.map((t) => t.id)).toEqual([]);
+    } finally {
+      hub.stop();
+      db.close();
+    }
+  });
+
   test("a T3 run failing right after a Bodo delivery reopens the answer for retry and next agent read", () => {
     const db = new BoardDb(":memory:");
     const hub = new BoardHub(db, { hubHost: "studio", boardUrl: "http://127.0.0.1:3333" });
