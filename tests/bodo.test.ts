@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { startBoardServer } from "../src/server";
+import type { BoardState } from "../src/shared/types";
 import { getT3DbPath, T3LocalReader } from "../src/t3/reader";
 
 describe("bodo server, REST API, and Streamable HTTP MCP", () => {
@@ -39,7 +40,7 @@ describe("bodo server, REST API, and Streamable HTTP MCP", () => {
       const sessionId = initRes.headers.get("mcp-session-id")!;
       expect(sessionId).toBeTruthy();
 
-      // 2. MCP tools/list always exposes all 4 tools including bodo_t3
+      // 2. MCP tools/list exposes all 5 tools including bodo_ask and bodo_t3
       const listRes = await fetch(`${base}/mcp`, {
         method: "POST",
         headers: { "content-type": "application/json", "mcp-session-id": sessionId },
@@ -48,6 +49,7 @@ describe("bodo server, REST API, and Streamable HTTP MCP", () => {
       const listJson = (await listRes.json()) as { result: { tools: Array<{ name: string }> } };
       expect(listJson.result.tools.map((t) => t.name)).toEqual([
         "bodo_read",
+        "bodo_ask",
         "bodo_post",
         "bodo_reply",
         "bodo_t3",
@@ -520,6 +522,78 @@ describe("bodo server, REST API, and Streamable HTTP MCP", () => {
     } finally {
       reader.close();
       rmSync(t3Home, { recursive: true });
+    }
+  });
+
+  test("bodo_ask makes asking simple: 2 required args, auto-splits long questions, enforces >=2 choices, supports urgent", async () => {
+    const running = startBoardServer({
+      port: 0,
+      hostname: "127.0.0.1",
+      dbPath: ":memory:",
+      hubHost: "studio",
+      notifyMacos: false,
+    });
+    const base = `http://127.0.0.1:${running.server.port}`;
+    try {
+      const initRes = await fetch(`${base}/mcp`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize" }),
+      });
+      const sessionId = initRes.headers.get("mcp-session-id")!;
+      const call = async (args: Record<string, unknown>) => {
+        const res = await fetch(`${base}/mcp`, {
+          method: "POST",
+          headers: { "content-type": "application/json", "mcp-session-id": sessionId },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 2,
+            method: "tools/call",
+            params: { name: "bodo_ask", arguments: args },
+          }),
+        });
+        const j = (await res.json()) as { result: { content: Array<{ text: string }>; isError?: boolean } };
+        return j.result;
+      };
+
+      // Rejects fewer than 2 choices so the human always gets tap buttons
+      const oneChoice = await call({ question: "Ship it?", choices: ["Ship it"] });
+      expect(oneChoice.isError).toBe(true);
+      expect(oneChoice.content[0]!.text).toContain("at least 2");
+
+      // Minimal call: only question + choices + repo, with an overlong question auto-split into message + details
+      const longContext = [
+        "Audited all 7 scheduled tasks on mbp-16 and reviewed every open PR.",
+        "### 1. Cap review loops on UI PRs — PR #2372 hit 33 review rounds.",
+        "### 2. Rotate large append-only ledgers — monitor-ledger.md is 11 MB and read every 15 minutes.",
+        "### 3. Drain 16 clean open PRs sitting in the backlog with zero conflicts.",
+      ].join("\n");
+      const shortQ = "Apply the 3 quick cleanups now?";
+      const res = await call({
+        question: `${longContext}\n\n${shortQ}`,
+        choices: ["Apply 3 cleanups", "Skip"],
+        recommended: "Apply 3 cleanups",
+        context: "Extra link: https://example.com",
+        repo: "os",
+        urgent: true,
+      });
+      expect(res.isError).toBeUndefined();
+      expect(res.content[0]!.text).toContain("Asked [blocked]");
+
+      const state = (await (await fetch(`${base}/api/state`)).json()) as BoardState;
+      const card = state.needsYou.find((i) => i.kind === "post")!;
+      expect(card.kind).toBe("post");
+      if (card.kind === "post") {
+        expect(card.state).toBe("blocked");
+        expect(card.actor).toBe("os-agent");
+        expect(card.message).toBe(shortQ);
+        expect(card.details).toContain("monitor-ledger.md is 11 MB");
+        expect(card.details).toContain("Extra link: https://example.com");
+        expect(card.choices).toEqual(["Apply 3 cleanups", "Skip"]);
+        expect(card.recommended).toBe("Apply 3 cleanups");
+      }
+    } finally {
+      running.stop();
     }
   });
 });

@@ -69,6 +69,43 @@ export const postArgs: Spec = {
   callback_secret: { type: "string", description: "Optional Standard Webhooks signing secret (whsec_...)." },
 };
 
+export const askArgs: Spec = {
+  question: {
+    type: "string",
+    required: true,
+    description: "One short plain-English question for the human's phone (1–2 lines, <=140 chars).",
+  },
+  choices: {
+    type: "string[]",
+    required: true,
+    description: "2–5 short one-tap answers (e.g. ['Ship it', 'Hold']).",
+  },
+  recommended: {
+    type: "string",
+    oneOf: "choices",
+    description: "Your suggested pick from `choices` (exact string).",
+  },
+  context: {
+    type: "string",
+    description: "Optional brief self-contained context tucked behind More (bullets, draft, or links).",
+  },
+  agent: {
+    type: "string",
+    description: "Stable role/project agent name (e.g. mos-orchestrator). Auto-inferred if omitted.",
+  },
+  host: { type: "string", description: "Optional host (auto-detected from caller)." },
+  repo: { type: "string", description: "Optional repo/project name (auto-inferred from thread)." },
+  branch: { type: "string" },
+  topic: { type: "string" },
+  thread_id: { type: "string", description: "$T3CODE_THREAD_ID if set (auto-inferred when unambiguous)." },
+  rex_block: rexBlock,
+  rex_session: rexSession,
+  multi_select: { type: "boolean", description: "Allow picking several choices." },
+  action_url: { type: "string", description: "Optional one-tap PR, preview, or sign-in link." },
+  images: { type: "string[]", description: "Optional screenshot IDs from POST /api/images." },
+  urgent: { type: "boolean", description: "Set true only when completely blocked ('blocked' state)." },
+};
+
 export const postInput: Spec = {
   ...postFields,
   multiSelect: { type: "boolean" },
