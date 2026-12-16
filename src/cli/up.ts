@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { startBoardServer } from "../server";
 import { setupPrompt } from "../shared/prompt";
@@ -12,6 +12,7 @@ import {
 import {
   isValidTsnetHostname,
   startTsnetProxy,
+  tsnetStateDir,
   type TsnetProxyHandle,
 } from "../shared/tsnet";
 import { hasLocalT3 } from "../t3/reader";
@@ -186,6 +187,8 @@ export async function runUp(flags: UpFlags): Promise<void> {
   }
   if (boardUrl === direct && ts.ipv4) bind = ts.ipv4;
 
+  const configuredScopes = loadConfig().scopes ?? [];
+
   const running = startBoardServer({
     port: flags.port,
     hostname: flags.bind ?? bind,
@@ -193,7 +196,55 @@ export async function runUp(flags: UpFlags): Promise<void> {
     hubHost,
     boardUrl,
     notifyMacos: flags.notify,
+    scopedListeners: configuredScopes,
   });
+
+  const scopedTsnetHandles: TsnetProxyHandle[] = [];
+  for (const listener of running.scoped) {
+    const scopeTsnet = listener.config.tsnetName?.trim().toLowerCase();
+    if (!scopeTsnet) continue;
+    if (!isValidTsnetHostname(scopeTsnet)) {
+      console.error(
+        `  ${ansi.yellow("!")} scope "${listener.name}": invalid tsnetName "${listener.config.tsnetName}", skipping tsnet.`
+      );
+      continue;
+    }
+    const authUrlPath = path.join(tsnetStateDir(scopeTsnet), "auth-url.txt");
+    const handle = await startTsnetProxy({
+      hostname: scopeTsnet,
+      target: `http://127.0.0.1:${listener.server.port}`,
+      onAuthUrl: (authUrl) => {
+        try {
+          writeFileSync(authUrlPath, authUrl + "\n", { encoding: "utf8", mode: 0o600 });
+        } catch {
+          // Best-effort
+        }
+        console.log("");
+        console.log(`  ${ansi.yellow("●")} ${ansi.bold(`Authorize scoped node "${scopeTsnet}" (${listener.name}):`)}`);
+        console.log(`    ${ansi.cyan(link(authUrl))}`);
+        console.log("");
+      },
+      onReady: (url) => {
+        try {
+          rmSync(authUrlPath, { force: true });
+        } catch {
+          // Ignore
+        }
+        const effectiveUrl = listener.config.url?.trim().replace(/\/$/, "") || url;
+        listener.scope.boardUrl = effectiveUrl;
+        console.log(`  ${ansi.green("✓")} tsnet [scope:${listener.name}] ready at ${effectiveUrl}`);
+      },
+      onError: (msg) => {
+        console.error(`  ${ansi.yellow("!")} tsnet [scope:${listener.name}]: ${msg}`);
+      },
+    });
+    scopedTsnetHandles.push(handle);
+    void handle.ready.then((res) => {
+      if (!res.ok) {
+        console.error(`  ${ansi.red("✖")} tsnet [scope:${listener.name}] failed: ${res.error}`);
+      }
+    });
+  }
 
   let tsnetHandle: TsnetProxyHandle | null = null;
   if (tsnetName) {
@@ -271,6 +322,14 @@ export async function runUp(flags: UpFlags): Promise<void> {
   console.log("");
   console.log(kvLine("UI", link(running.hub.boardUrl)));
   console.log(kvLine("MCP", ansi.cyan(link(mcpUrl))));
+  for (const listener of running.scoped) {
+    console.log(
+      kvLine(
+        `Scope:${listener.name}`,
+        `${link(listener.scope.boardUrl)} ${ansi.dim(`(127.0.0.1:${listener.server.port})`)}`
+      )
+    );
+  }
   if (serveNote && !flags.service) {
     console.log("");
     console.log(`  ${ansi.yellow("!")} ${ansi.dim(`HTTPS via tailscale serve wasn't enabled (${serveNote.split("\n")[0]}).`)}`);
@@ -324,6 +383,7 @@ export async function runUp(flags: UpFlags): Promise<void> {
     unsub();
     t3Watcher?.stop();
     tsnetHandle?.stop();
+    for (const h of scopedTsnetHandles) h.stop();
     running.stop();
     console.log(`\n${ansi.gray(clockNow())}  ${ansi.dim("Stopped.")}`);
     process.exit(0);

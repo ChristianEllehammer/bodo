@@ -4,8 +4,11 @@ import type {
   CreatePostInput,
   CreateReplyInput,
   HookEvent,
+  NeedsYouItem,
+  Post,
   PostAnswer,
   PostSource,
+  Reply,
   T3ActionRequest,
   T3NodeSyncPayload,
 } from "../shared/types";
@@ -15,6 +18,7 @@ import { lucideSvg } from "./icons";
 import { MAX_IMAGE_BYTES, sniffImage } from "./images";
 import { formatDecisions, formatStateSummary, pickedUpByPost, pickedUpByRead, postHints } from "./mcp";
 import type { Peer } from "./peers";
+import type { ScopeContext } from "./scope";
 import { hookInput, postInput, replyInput, validate } from "./validate";
 import { validateWebhookUrl } from "./webhook";
 
@@ -75,12 +79,20 @@ export async function handleApiRequest(
   req: Request,
   url: URL,
   hub: BoardHub,
-  peer: () => Promise<Peer | null>
+  peer: () => Promise<Peer | null>,
+  scope?: ScopeContext
 ): Promise<Response | null> {
   const { pathname } = url;
+  const effectiveBoardUrl = scope ? scope.boardUrl : hub.boardUrl;
+  const effectiveMcpUrl = scope ? scope.mcpUrl : hub.mcpUrl;
 
   if (pathname === "/api/health" && req.method === "GET") {
-    return json({ ok: true, host: hub.hubHost, mcpUrl: hub.mcpUrl });
+    return json({
+      ok: true,
+      host: scope ? scope.policy.name : hub.hubHost,
+      ...(scope ? { scope: scope.policy.name } : {}),
+      mcpUrl: effectiveMcpUrl,
+    });
   }
 
   if (pathname === "/api/images" && req.method === "POST") {
@@ -101,13 +113,17 @@ export async function handleApiRequest(
     if (bytes.length > MAX_IMAGE_BYTES) return json({ error: "Images can be up to 10 MB." }, 413);
     const info = sniffImage(bytes);
     if (!info) return badRequest("That isn't a PNG, JPEG, GIF or WebP image.");
-    const image = hub.db.saveImage(bytes, info);
-    return json({ ...image, url: `${hub.boardUrl}/api/images/${image.id}` }, 201);
+    const image = hub.db.saveImage(bytes, info, scope?.policy.name);
+    return json({ ...image, url: `${effectiveBoardUrl}/api/images/${image.id}` }, 201);
   }
 
   const imageMatch = pathname.match(/^\/api\/images\/(img_[a-f0-9]{20})$/);
   if (imageMatch && req.method === "GET") {
-    const image = hub.db.getImage(imageMatch[1]!);
+    const imageId = imageMatch[1]!;
+    if (scope && !hub.db.isImageInScope(imageId, scope.policy)) {
+      return json({ error: "No such image." }, 404);
+    }
+    const image = hub.db.getImage(imageId);
     if (!image) return json({ error: "No such image." }, 404);
     return new Response(image.data as Uint8Array<ArrayBuffer>, {
       headers: {
@@ -135,7 +151,7 @@ export async function handleApiRequest(
     const since = url.searchParams.get("since") || undefined;
     const limitParam = url.searchParams.get("limit");
     const limit = limitParam ? Number(limitParam) : undefined;
-    return json(hub.getState({ repo, host, limit, since }));
+    return json(hub.getState({ repo, host, limit, since }, scope));
   }
 
   // The same plain-text summary MCP agents get from bodo_read
@@ -143,7 +159,7 @@ export async function handleApiRequest(
     const q = (name: string) => url.searchParams.get(name)?.trim() || undefined;
     const opts = {
       repo: q("repo"),
-      host: q("rexBlock") ? hub.rexHost(q("host"), await peer()) : q("host"),
+      host: q("rexBlock") ? hub.rexHost(q("host"), await peer(), scope) : q("host"),
       rexBlock: q("rexBlock"),
       since: q("since"),
       for: q("for"),
@@ -151,13 +167,13 @@ export async function handleApiRequest(
       full: q("full") === "true" || q("full") === "1",
     };
     if (q("decisions") === "true" || q("decisions") === "1") {
-      const text = formatDecisions(hub, { ...opts, agent: q("agent") });
+      const text = formatDecisions(hub, { ...opts, agent: q("agent") }, scope);
       return new Response(text + "\n", {
         headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
       });
     }
-    const seen = pickedUpByRead(hub, opts);
-    const summary = formatStateSummary(hub, opts);
+    const seen = pickedUpByRead(hub, opts, scope);
+    const summary = formatStateSummary(hub, opts, scope);
     if (!fromBrowser(req)) hub.pickedUp(seen);
     return new Response(summary + "\n", {
       headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
@@ -173,12 +189,14 @@ export async function handleApiRequest(
     }
     const repo = q("repo");
     const rexBlock = q("rexBlock");
-    const host = rexBlock ? hub.rexHost(q("host"), await peer()) : q("host");
+    const host = rexBlock ? hub.rexHost(q("host"), await peer(), scope) : q("host");
     const since = q("since");
     const ackParam = q("ack");
     const shouldAck = ackParam !== "false" && ackParam !== "0" && !fromBrowser(req);
-    const answered = hub.db.listAnsweredPosts(target, { repo, host, rexBlock });
-    const handoffs = hub.db.listPosts({ forTarget: target, since, limit: 10 }).filter((p) => !p.resolvedAt);
+    const answered = hub.db.listAnsweredPosts(target, { repo, host, rexBlock, policy: scope?.policy });
+    const handoffs = hub.db
+      .listPosts({ forTarget: target, since, limit: 10, policy: scope?.policy })
+      .filter((p) => !p.resolvedAt);
 
     if (answered.length === 0 && handoffs.length === 0) {
       return new Response(null, { status: 204, headers: { "cache-control": "no-store" } });
@@ -194,7 +212,7 @@ export async function handleApiRequest(
       return json({ agent: target, answered, handoffs });
     }
 
-    const lines: string[] = [`Bodo inbox for ${target} (${hub.boardUrl}):`];
+    const lines: string[] = [`Bodo inbox for ${target} (${effectiveBoardUrl}):`];
     if (answered.length > 0) {
       lines.push("", `ANSWERS (${answered.length}):`);
       for (const p of answered) {
@@ -231,7 +249,10 @@ export async function handleApiRequest(
     if (block !== null && (!validRexBlock(block) || writtenInBrowser(req))) {
       return badRequest("Rex delivery requires a CLI watcher and a full block ID.");
     }
-    const host = block ? hub.rexHost(url.searchParams.get("host") ?? undefined, await peer()) : "";
+    const host = block ? hub.rexHost(url.searchParams.get("host") ?? undefined, await peer(), scope) : "";
+    if (block && scope && !scope.policy.allowsHost(host)) {
+      return json({ error: `Host "${host || "(missing)"}" is outside scope "${scope.policy.name}".` }, 403);
+    }
     const lastIdRaw = req.headers.get("last-event-id") ?? url.searchParams.get("after");
     const lastId = lastIdRaw !== null && /^\d+$/.test(lastIdRaw.trim()) ? Number(lastIdRaw.trim()) : null;
     const encoder = new TextEncoder();
@@ -249,6 +270,10 @@ export async function handleApiRequest(
         controller.enqueue(encoder.encode(`: connected for=${target}\n\n`));
         if (block) {
           unsubscribe = hub.rex.register({ agent: target, host, rexBlock: block }, (delivery) => {
+            if (scope) {
+              const post = hub.db.getPost(delivery.postId);
+              if (!post || !scope.policy.allowsPost(post)) return;
+            }
             controller.enqueue(encoder.encode(`event: rex_delivery\ndata: ${JSON.stringify(delivery)}\n\n`));
           });
         } else {
@@ -258,13 +283,15 @@ export async function handleApiRequest(
             );
           };
           if (lastId !== null) {
-            for (const missed of hub.listAgentEventsSince(target, lastId)) sendAgentEvent(missed);
+            for (const missed of hub.listAgentEventsSince(target, lastId, scope)) sendAgentEvent(missed);
           }
           const targetLower = target.toLowerCase();
           unsubscribe = hub.subscribe((ev) => {
             if (ev.type !== "agent_event") return;
             const ae = ev.data as AgentEvent;
-            if (ae.agent.toLowerCase() === targetLower) sendAgentEvent(ae);
+            if (ae.agent.toLowerCase() !== targetLower) return;
+            if (scope && !scope.policy.allowsPost(ae.post)) return;
+            sendAgentEvent(ae);
           });
         }
         keepalive = setInterval(() => {
@@ -290,6 +317,11 @@ export async function handleApiRequest(
   }
 
   // Outbound agent webhooks (Standard Webhooks signing, e.g. Grok Bot routines)
+  if (pathname === "/api/hooks" || pathname.startsWith("/api/hooks/")) {
+    if (scope) {
+      return json({ error: "Webhooks are not available on scoped listeners." }, 403);
+    }
+  }
   if (pathname === "/api/hooks" && req.method === "GET") {
     return json({ hooks: hub.db.listAgentHooks() });
   }
@@ -357,17 +389,30 @@ export async function handleApiRequest(
         };
 
         // Initial snapshot immediately on connect
-        send("state", hub.getState());
+        send("state", hub.getState(undefined, scope));
 
         unsubscribe = hub.subscribe((ev) => {
-          if (
-            ev.type === "state" ||
-            ev.type === "needs_you" ||
-            ev.type === "post" ||
-            ev.type === "reply" ||
-            ev.type === "t3_sync"
-          ) {
-            send(ev.type, ev.data);
+          if (ev.type === "state") {
+            send("state", scope ? hub.getState(undefined, scope) : ev.data);
+          } else if (ev.type === "needs_you") {
+            const item = ev.data as NeedsYouItem;
+            if (!scope || scope.policy.allowsNeedsYouItem(item, (id) => hub.db.getPost(id))) {
+              send(ev.type, ev.data);
+            }
+          } else if (ev.type === "post") {
+            const post = ev.data as Post;
+            if (!scope || scope.policy.allowsPost(post)) send(ev.type, ev.data);
+          } else if (ev.type === "reply") {
+            const reply = ev.data as Reply;
+            if (!scope) {
+              send(ev.type, ev.data);
+            } else {
+              const parent = hub.db.getPost(reply.postId);
+              if (parent && scope.policy.allowsPost(parent)) send(ev.type, ev.data);
+            }
+          } else if (ev.type === "t3_sync") {
+            const info = ev.data as { host: string };
+            if (!scope || scope.policy.allowsHost(info.host)) send(ev.type, ev.data);
           }
         });
 
@@ -398,13 +443,26 @@ export async function handleApiRequest(
     const body = await readJson<Record<string, unknown>>(req);
     const checked = validate(body, postInput, "Body");
     if (!checked.ok) return badRequest(checked.error);
-    const human = writtenInBrowser(req);
-    const { input, inferredThreadId } = hub.normalizePostWithMeta(
-      checked.value as unknown as CreatePostInput,
+    // Scoped listeners never grant human/browser authority
+    const human = !scope && writtenInBrowser(req);
+    const rawPost = checked.value as unknown as CreatePostInput;
+    if (scope && (rawPost.source === "human" || rawPost.source === "cli")) {
+      return json({ error: "Human posts are only accepted on the primary board." }, 403);
+    }
+    const { input, inferredThreadId, scopeError } = hub.normalizePostWithMeta(
+      rawPost,
       // A phone's browser isn't where the work is
-      human ? null : await peer()
+      human ? null : await peer(),
+      scope
     );
-    const problem = hub.db.checkPost(input);
+    if (scopeError) return json({ error: scopeError }, 403);
+    if (scope) {
+      const scopeErr = scope.policy.validatePostInput(input);
+      if (scopeErr) return json({ error: scopeErr }, 403);
+      if (!input.host) input.host = scope.policy.name;
+      input.scope = scope.policy.name;
+    }
+    const problem = hub.db.checkPost(input, scope?.policy);
     if (problem) return badRequest(`Body: ${problem}`);
     // Posting marks earlier answers as seen, so hand them over first
     const answered = hub.db.listAnsweredPosts(input.agent!, {
@@ -412,11 +470,17 @@ export async function handleApiRequest(
       host: input.host,
       threadId: input.threadId,
       rexBlock: input.rexBlock,
+      policy: scope?.policy,
     });
     const post = hub.createPost({ ...input, source: input.source || "http" });
     if (human) return json(post, 201);
-    const hints = postHints(hub, post, "threadId", { inferredThreadId });
-    for (const o of hub.findTouchOverlaps(post.repo, post.touches, { postId: post.id, threadId: post.threadId })) {
+    const hints = postHints(hub, post, "threadId", { inferredThreadId, scope });
+    for (const o of hub.findTouchOverlaps(
+      post.repo,
+      post.touches,
+      { postId: post.id, threadId: post.threadId },
+      scope
+    )) {
       hints.push(`Another agent is changing the same things: ${o}. Check with them before you push.`);
     }
     const extra = hints.length > 0 ? { hints } : {};
@@ -443,6 +507,7 @@ export async function handleApiRequest(
         agent: q("agent"),
         since: q("since"),
         limit: Number(q("limit")) || undefined,
+        policy: scope?.policy,
       }),
     });
   }
@@ -450,6 +515,10 @@ export async function handleApiRequest(
   const singlePostMatch = pathname.match(/^\/api\/posts\/([^/]+)$/);
   if (singlePostMatch && req.method === "GET") {
     const postId = decodeURIComponent(singlePostMatch[1]!);
+    if (scope) {
+      const existing = hub.db.getPost(postId);
+      if (!existing || !scope.policy.allowsPost(existing)) return json({ error: "Post not found" }, 404);
+    }
     const waitParam = url.searchParams.get("wait");
     const afterParam = url.searchParams.get("after");
     const waitSec = waitParam ? Number(waitParam) : 0;
@@ -458,7 +527,7 @@ export async function handleApiRequest(
       waitSec > 0
         ? await hub.waitForReply(postId, waitSec, afterCount, req.signal)
         : hub.db.getPost(postId);
-    if (!post) return json({ error: "Post not found" }, 404);
+    if (!post || (scope && !scope.policy.allowsPost(post))) return json({ error: "Post not found" }, 404);
     const browser = fromBrowser(req);
     const inFlight = !browser ? hub.inFlightReplyIds(postId) : null;
     const delivering = Boolean(inFlight && post.replies.some((r) => inFlight.has(r.id)));
@@ -480,6 +549,13 @@ export async function handleApiRequest(
     const checked = validate(body, replyInput, "Body");
     if (!checked.ok) return badRequest(checked.error);
     const reply = checked.value as unknown as Omit<CreateReplyInput, "postId">;
+    if (scope) {
+      if (reply.source === "human" || reply.source === "cli") {
+        return json({ error: "Human replies are only accepted on the primary board." }, 403);
+      }
+      const existing = hub.db.getPost(postId);
+      if (!existing || !scope.policy.allowsPost(existing)) return json({ error: "Post not found" }, 404);
+    }
     const via = await describeCaller(req, peer);
     const result = hub.createReply(
       {
@@ -489,8 +565,8 @@ export async function handleApiRequest(
         source: reply.source || "http",
         resolve: reply.resolve,
       },
-      // Agents can write as anyone; only what was typed on the board speaks for the human in T3
-      writtenInBrowser(req),
+      // Agents can write as anyone; only what was typed on the primary board speaks for the human in T3
+      !scope && writtenInBrowser(req),
       via
     );
     if (!result) return json({ error: "Post not found" }, 404);
@@ -500,7 +576,11 @@ export async function handleApiRequest(
   const resolveMatch = pathname.match(/^\/api\/posts\/([^/]+)\/resolve$/);
   if (resolveMatch && req.method === "POST") {
     const postId = decodeURIComponent(resolveMatch[1]!);
-    const browser = writtenInBrowser(req);
+    if (scope) {
+      const existing = hub.db.getPost(postId);
+      if (!existing || !scope.policy.allowsPost(existing)) return json({ error: "Post not found" }, 404);
+    }
+    const browser = !scope && writtenInBrowser(req);
     const post = hub.resolvePost(postId, browser ? "you" : null, browser);
     if (!post) return json({ error: "Post not found" }, 404);
     return json(post);
@@ -509,6 +589,10 @@ export async function handleApiRequest(
   const todoMatch = pathname.match(/^\/api\/posts\/([^/]+)\/todo$/);
   if (todoMatch && req.method === "POST") {
     const postId = decodeURIComponent(todoMatch[1]!);
+    if (scope) {
+      const existing = hub.db.getPost(postId);
+      if (!existing || !scope.policy.allowsPost(existing)) return json({ error: "Post not found" }, 404);
+    }
     const post = hub.deferToTodo(postId);
     if (!post) return json({ error: "Post not found" }, 404);
     return json(post);
@@ -516,12 +600,20 @@ export async function handleApiRequest(
 
   const dismissItemMatch = pathname.match(/^\/api\/items\/([^/]+)\/dismiss$/);
   if (dismissItemMatch && req.method === "POST") {
+    if (scope) {
+      return json({ error: "Dismissing items is only available on the primary board." }, 403);
+    }
     hub.dismissItem(decodeURIComponent(dismissItemMatch[1]!));
     return json({ ok: true });
   }
 
   const ackMatch = pathname.match(/^\/api\/posts\/([^/]+)\/delivery-ack$/);
   if (ackMatch && req.method === "POST") {
+    const postId = decodeURIComponent(ackMatch[1]!);
+    if (scope) {
+      const existing = hub.db.getPost(postId);
+      if (!existing || !scope.policy.allowsPost(existing)) return json({ error: "Post not found" }, 404);
+    }
     const body = await readJson<Record<string, unknown>>(req);
     if (
       writtenInBrowser(req) ||
@@ -531,33 +623,43 @@ export async function handleApiRequest(
     ) {
       return badRequest("Expected a watcher acknowledgement with replyId, claim and ok.");
     }
-    const accepted = hub.rex.acknowledge(decodeURIComponent(ackMatch[1]!), body.replyId, body.claim, body.ok);
+    const accepted = hub.rex.acknowledge(postId, body.replyId, body.claim, body.ok);
     return accepted ? json({ ok: true }) : json({ error: "No matching Rex delivery." }, 409);
   }
 
   const nudgeMatch = pathname.match(/^\/api\/posts\/([^/]+)\/nudge$/);
   if (nudgeMatch && req.method === "POST") {
-    const { status, ...result } = await hub.nudge(decodeURIComponent(nudgeMatch[1]!));
+    const postId = decodeURIComponent(nudgeMatch[1]!);
+    if (scope) {
+      const existing = hub.db.getPost(postId);
+      if (!existing || !scope.policy.allowsPost(existing)) return json({ error: "Post not found" }, 404);
+    }
+    const { status, ...result } = await hub.nudge(postId);
     return json(result, status);
   }
 
-  if (pathname.startsWith("/api/push") && hub.push) {
-    if (pathname === "/api/push" && req.method === "GET") {
-      return json({ publicKey: await hub.push.publicKey() });
+  if (pathname.startsWith("/api/push")) {
+    if (scope) {
+      return json({ error: "Push subscriptions are not available on scoped listeners." }, 403);
     }
-    const body = await readJson<Record<string, unknown>>(req);
-    const endpoint = typeof body?.endpoint === "string" ? body.endpoint : "";
-    if (pathname === "/api/push/subscription" && req.method === "POST") {
-      const error = hub.push.subscribe(body);
-      return error ? badRequest(error) : json({ ok: true }, 201);
-    }
-    if (pathname === "/api/push/subscription" && req.method === "DELETE") {
-      hub.push.unsubscribe(endpoint);
-      return json({ ok: true });
-    }
-    if (pathname === "/api/push/test" && req.method === "POST") {
-      const error = await hub.push.test(endpoint);
-      return error ? json({ error }, 409) : json({ ok: true });
+    if (hub.push) {
+      if (pathname === "/api/push" && req.method === "GET") {
+        return json({ publicKey: await hub.push.publicKey() });
+      }
+      const body = await readJson<Record<string, unknown>>(req);
+      const endpoint = typeof body?.endpoint === "string" ? body.endpoint : "";
+      if (pathname === "/api/push/subscription" && req.method === "POST") {
+        const error = hub.push.subscribe(body);
+        return error ? badRequest(error) : json({ ok: true }, 201);
+      }
+      if (pathname === "/api/push/subscription" && req.method === "DELETE") {
+        hub.push.unsubscribe(endpoint);
+        return json({ ok: true });
+      }
+      if (pathname === "/api/push/test" && req.method === "POST") {
+        const error = await hub.push.test(endpoint);
+        return error ? json({ error }, 409) : json({ ok: true });
+      }
     }
   }
 
@@ -566,8 +668,16 @@ export async function handleApiRequest(
     if (!body || typeof body.host !== "string" || !body.host.trim()) {
       return badRequest("`host` is required.");
     }
+    const syncHost = body.host.trim();
+    if (scope) {
+      if (!scope.policy.allowsHost(syncHost)) {
+        return json({ error: `Host "${syncHost}" is outside scope "${scope.policy.name}".` }, 403);
+      }
+      const relayErr = scope.policy.validateRelayUrl(body.relayUrl);
+      if (relayErr) return json({ error: relayErr }, 403);
+    }
     hub.syncT3Node({
-      host: body.host.trim(),
+      host: syncHost,
       t3Url: body.t3Url ?? null,
       relayUrl: body.relayUrl ?? null,
       projects: Array.isArray(body.projects) ? body.projects : [],
@@ -582,8 +692,8 @@ export async function handleApiRequest(
     if (!body || !body.action) {
       return badRequest("`action` is required (start | send | signal | show).");
     }
-    const result = await hub.runT3Action(body);
-    return json(result, result.ok ? 200 : 502);
+    const result = await hub.runT3Action(body, scope);
+    return json(result, result.ok ? 200 : (result.status ?? 502));
   }
 
   return null;

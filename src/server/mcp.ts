@@ -2,6 +2,7 @@ import { sameRexBlock } from "../shared/rex";
 import type { BoardHub } from "./hub";
 import type { CreatePostInput, Post, Reply } from "../shared/types";
 import type { Peer } from "./peers";
+import type { ScopeContext } from "./scope";
 import { pointsToThread, splitQuestion, waitingPhrase } from "./waiting";
 import { snippet } from "../t3/reader";
 import { askArgs, postArgs, readArgs, replyArgs, t3Args, toInputSchema, validate } from "./validate";
@@ -135,13 +136,17 @@ function formatAnswers(posts: Post[], hub?: BoardHub): string[] {
 }
 
 /** The human's past answers, for an agent to re-read after losing its context. */
-export function formatDecisions(hub: BoardHub, opts: { repo?: string; agent?: string; since?: string; limit?: number }): string {
-  const decisions = hub.db.listDecisions(opts);
-  const scope = [opts.agent && `from ${opts.agent}`, opts.repo && `on ${opts.repo}`, opts.since && `since ${opts.since}`]
+export function formatDecisions(
+  hub: BoardHub,
+  opts: { repo?: string; agent?: string; since?: string; limit?: number },
+  scope?: ScopeContext
+): string {
+  const decisions = hub.db.listDecisions({ ...opts, policy: scope?.policy });
+  const scopeLabel = [opts.agent && `from ${opts.agent}`, opts.repo && `on ${opts.repo}`, opts.since && `since ${opts.since}`]
     .filter(Boolean)
     .join(" ");
-  if (decisions.length === 0) return `No answered questions${scope ? ` ${scope}` : ""}.`;
-  const lines = [`THE HUMAN'S ANSWERS${scope ? ` ${scope}` : ""} (${decisions.length}, newest first):`];
+  if (decisions.length === 0) return `No answered questions${scopeLabel ? ` ${scopeLabel}` : ""}.`;
+  const lines = [`THE HUMAN'S ANSWERS${scopeLabel ? ` ${scopeLabel}` : ""} (${decisions.length}, newest first):`];
   for (const d of decisions) {
     const where = [d.repo, d.topic].filter(Boolean).join(" · ");
     lines.push(`- ${d.agent}${where ? ` (${where})` : ""} asked at ${d.askedAt}: ${d.question} [post:${d.postId}]`);
@@ -154,16 +159,18 @@ export function formatDecisions(hub: BoardHub, opts: { repo?: string; agent?: st
  * Agents read by name, and the same name runs on several machines. An answer
  * only counts as picked up when nobody else with that name is on that repo.
  */
-export function pickedUpByRead(hub: BoardHub, opts: ReadOptions): string[] {
+export function pickedUpByRead(hub: BoardHub, opts: ReadOptions, scope?: ScopeContext): string[] {
   const me = opts.for?.replace(/^@/, "");
   if (!me) return [];
   if (opts.rexBlock) {
-    return hub.db.listAnsweredPosts(me, { repo: opts.repo, host: opts.host, rexBlock: opts.rexBlock }).map((p) => p.id);
+    return hub.db
+      .listAnsweredPosts(me, { repo: opts.repo, host: opts.host, rexBlock: opts.rexBlock, policy: scope?.policy })
+      .map((p) => p.id);
   }
   if (!opts.repo) return [];
-  const sessions = hub.db.activeSessions(me, opts.repo);
+  const sessions = hub.db.activeSessions(me, opts.repo, scope?.policy);
   return hub.db
-    .listAnsweredPosts(me, { repo: opts.repo })
+    .listAnsweredPosts(me, { repo: opts.repo, policy: scope?.policy })
     .filter((p) =>
       sessions.every((s) =>
         p.threadId && s.threadId ? p.threadId === s.threadId : p.host === s.host
@@ -192,12 +199,12 @@ export interface ReadOptions {
   full?: boolean;
 }
 
-export function formatStateSummary(hub: BoardHub, opts: ReadOptions = {}): string {
+export function formatStateSummary(hub: BoardHub, opts: ReadOptions = {}, scope?: ScopeContext): string {
   const { repo, host, since } = opts;
   const isFull = opts.full === true;
   const me = opts.for?.replace(/^@/, "");
   const limit = opts.limit ?? (isFull ? 25 : me ? 5 : 8);
-  const state = hub.getState({ repo, host, since, limit });
+  const state = hub.getState({ repo, host, since, limit }, scope);
   const lines: string[] = [];
   lines.push(`Bodo (${state.boardUrl}) — snapshot ${state.generatedAt}`);
 
@@ -205,12 +212,17 @@ export function formatStateSummary(hub: BoardHub, opts: ReadOptions = {}): strin
     !me || p.agent.toLowerCase() === me.toLowerCase() ? hub.inFlightReplyIds(p.id) : undefined;
 
   if (me) {
-    const answered = hub.db.listAnsweredPosts(me, { repo, host: opts.rexBlock ? host : undefined, rexBlock: opts.rexBlock });
+    const answered = hub.db.listAnsweredPosts(me, {
+      repo,
+      host: opts.rexBlock ? host : undefined,
+      rexBlock: opts.rexBlock,
+      policy: scope?.policy,
+    });
     if (answered.length > 0) {
       lines.push(`\nANSWERS TO YOUR POSTS (${answered.length}, new to you):`);
       lines.push(...formatAnswers(answered, hub));
     }
-    const directed = hub.db.listPosts({ forTarget: me, since, limit: 10 });
+    const directed = hub.db.listPosts({ forTarget: me, since, limit: 10, policy: scope?.policy });
     if (directed.length > 0) {
       lines.push(`\nFOR YOU (${directed.length}):`);
       for (const p of directed) {
@@ -364,7 +376,7 @@ export function postHints(
   hub: BoardHub,
   post: Post,
   threadField: "thread_id" | "threadId",
-  opts?: { inferredThreadId?: boolean }
+  opts?: { inferredThreadId?: boolean; scope?: ScopeContext }
 ): string[] {
   const asks = post.state === "needs-you" || post.state === "blocked";
   const actionField = threadField === "thread_id" ? "action_url" : "actionUrl";
@@ -407,7 +419,7 @@ export function postHints(
     hints.push(
       `Inferred \`${threadField}\` (${post.threadId}) from your running T3 thread. Pass $T3CODE_THREAD_ID directly next time so answers always reach you.`
     );
-  } else if (!post.rexBlock && !post.threadId && (asks || post.state === "working") && hub.hasT3(post.host)) {
+  } else if (!post.rexBlock && !post.threadId && (asks || post.state === "working") && hub.hasT3(post.host, opts?.scope)) {
     hints.push(
       `No \`${threadField}\`. If $T3CODE_THREAD_ID is set in your shell, pass its value${asks ? " so the answer can reach your thread" : ""}.`
     );
@@ -433,8 +445,10 @@ async function callTool(
   name: string,
   rawArgs: Record<string, unknown>,
   req: Request,
-  peer: () => Promise<Peer | null>
+  peer: () => Promise<Peer | null>,
+  scope?: ScopeContext
 ): Promise<ToolResult> {
+  const effectiveBoardUrl = scope ? scope.boardUrl : hub.boardUrl;
   const spec = TOOL_ARGS[name as keyof typeof TOOL_ARGS];
   if (!spec) {
     return fail(`Unknown tool "${name}". Available: ${Object.keys(TOOL_ARGS).join(", ")}.`);
@@ -446,12 +460,18 @@ async function callTool(
 
   if (name === "bodo_read") {
     if (args.decisions === true) {
-      return ok(formatDecisions(hub, { repo: str("repo"), agent: str("agent"), since: str("since"), limit: args.limit as number | undefined }));
+      return ok(
+        formatDecisions(
+          hub,
+          { repo: str("repo"), agent: str("agent"), since: str("since"), limit: args.limit as number | undefined },
+          scope
+        )
+      );
     }
     const opts: ReadOptions = { ...args, rexBlock: str("rex_block") };
-    if (opts.rexBlock) opts.host = hub.rexHost(opts.host, await peer());
-    const seen = pickedUpByRead(hub, opts);
-    const summary = formatStateSummary(hub, opts);
+    if (opts.rexBlock) opts.host = hub.rexHost(opts.host, await peer(), scope);
+    const seen = pickedUpByRead(hub, opts, scope);
+    const summary = formatStateSummary(hub, opts, scope);
     hub.pickedUp(seen);
     return ok(summary);
   }
@@ -471,7 +491,7 @@ async function callTool(
         ? `${split.details}\n\n${rawContext}`
         : (split.details ?? rawContext);
     const provisionalAgent = str("agent") ?? "agent";
-    const { input, inferredThreadId } = hub.normalizePostWithMeta(
+    const { input, inferredThreadId, scopeError } = hub.normalizePostWithMeta<CreatePostInput>(
       {
         agent: provisionalAgent,
         state: args.urgent === true ? "blocked" : "needs-you",
@@ -491,32 +511,42 @@ async function callTool(
         rexSession: str("rex_session"),
         source: "mcp",
       },
-      await peer()
+      await peer(),
+      scope
     );
+    if (scopeError) return fail(`bodo_ask: ${scopeError}`);
+    if (scope) {
+      const scopeErr = scope.policy.validatePostInput(input);
+      if (scopeErr) return fail(`bodo_ask: ${scopeErr}`);
+      if (!input.host) input.host = scope.policy.name;
+      input.scope = scope.policy.name;
+    }
     // If the caller omitted `agent`, pick a helpful role name from the resolved thread/repo
     if (!str("agent")) {
       const existingPresence = input.threadId
         ? hub.db
             .listActivePresence(240)
+            .filter((p) => !scope || scope.policy.allowsPresence(p, hub.db.getPost(p.postId)))
             .find((p) => p.threadId === input.threadId && !GENERIC_AGENT.test(p.agent))
         : null;
       input.agent =
         existingPresence?.agent ?? (input.repo ? `${input.repo}-agent` : "assistant");
     }
-    const problem = hub.db.checkPost(input);
+    const problem = hub.db.checkPost(input, scope?.policy);
     if (problem) return fail(`bodo_ask: ${problem}`);
 
-    const answered = hub.db.listAnsweredPosts(input.agent, {
+    const answered = hub.db.listAnsweredPosts(input.agent!, {
       repo: input.repo ?? null,
       host: input.host,
       threadId: input.threadId,
       rexBlock: input.rexBlock,
+      policy: scope?.policy,
     });
     const post = hub.createPost(input);
     const notes = [
-      `Asked [${post.state}] ${post.id} on ${hub.boardUrl}. The human was alerted. Wait with bodo_reply(post_id="${post.id}", wait_seconds=55).`,
+      `Asked [${post.state}] ${post.id} on ${effectiveBoardUrl}. The human was alerted. Wait with bodo_reply(post_id="${post.id}", wait_seconds=55).`,
     ];
-    for (const hint of postHints(hub, post, "thread_id", { inferredThreadId })) {
+    for (const hint of postHints(hub, post, "thread_id", { inferredThreadId, scope })) {
       notes.push(`Hint: ${hint}`);
     }
     if (answered.length > 0) {
@@ -528,7 +558,7 @@ async function callTool(
 
   if (name === "bodo_post") {
     const agent = str("agent")!;
-    const { input, inferredThreadId } = hub.normalizePostWithMeta(
+    const { input, inferredThreadId, scopeError } = hub.normalizePostWithMeta(
       {
         ...(args as unknown as CreatePostInput),
         multiSelect: args.multi_select === true,
@@ -542,47 +572,71 @@ async function callTool(
         callbackSecret: str("callback_secret"),
         source: "mcp",
       },
-      await peer()
+      await peer(),
+      scope
     );
+    if (scopeError) return fail(`bodo_post: ${scopeError}`);
+    if (scope) {
+      const scopeErr = scope.policy.validatePostInput(input);
+      if (scopeErr) return fail(`bodo_post: ${scopeErr}`);
+      if (!input.host) input.host = scope.policy.name;
+      input.scope = scope.policy.name;
+    }
     const repo = input.repo ?? null;
     const branch = str("branch") ?? null;
-    const problem = hub.db.checkPost(input);
+    const problem = hub.db.checkPost(input, scope?.policy);
     if (problem) return fail(`bodo_post: ${problem}`);
 
     // Posting marks earlier answers as seen, so hand them over first.
-    const answered = hub.db.listAnsweredPosts(agent, { repo, host: input.host, threadId: input.threadId, rexBlock: input.rexBlock });
+    const answered = hub.db.listAnsweredPosts(agent, {
+      repo,
+      host: input.host,
+      threadId: input.threadId,
+      rexBlock: input.rexBlock,
+      policy: scope?.policy,
+    });
 
     const post = hub.createPost(input);
 
     const asks = post.state === "needs-you" || post.state === "blocked";
     const notes = [
-      `Posted [${post.state}] ${post.id} on ${hub.boardUrl}${
+      `Posted [${post.state}] ${post.id} on ${effectiveBoardUrl}${
         asks
           ? `. The human was alerted. Wait with bodo_reply(post_id="${post.id}", wait_seconds=55).`
           : ""
       }`,
     ];
 
-    for (const hint of postHints(hub, post, "thread_id", { inferredThreadId })) notes.push(`Hint: ${hint}`);
+    for (const hint of postHints(hub, post, "thread_id", { inferredThreadId, scope })) notes.push(`Hint: ${hint}`);
 
     if (post.state === "working" && repo) {
-      const overlaps = hub.findActiveOverlaps(repo, branch, {
-        postId: post.id,
-        threadId: post.threadId,
-      });
+      const overlaps = hub.findActiveOverlaps(
+        repo,
+        branch,
+        {
+          postId: post.id,
+          threadId: post.threadId,
+        },
+        scope
+      );
       if (overlaps.length > 0) {
         notes.push(`Heads up — overlapping active work on ${repo}${branch ? ` (${branch})` : ""}:`);
         for (const o of overlaps.slice(0, 3)) notes.push(`  • ${o}`);
       }
     }
-    const touching = hub.findTouchOverlaps(repo, post.touches, { postId: post.id, threadId: post.threadId });
+    const touching = hub.findTouchOverlaps(
+      repo,
+      post.touches,
+      { postId: post.id, threadId: post.threadId },
+      scope
+    );
     if (touching.length > 0) {
       notes.push("Heads up — another agent is changing the same things. Check with them (`to`) before you push:");
       for (const o of touching.slice(0, 5)) notes.push(`  • ${o}`);
     }
 
     if (post.state === "done") {
-      const left = hub.db.activeScopes(agent, repo);
+      const left = hub.db.activeScopes(agent, repo, scope?.policy);
       if (left.length > 0) {
         notes.push(
           `${agent} is still shown as active on ${left
@@ -595,7 +649,6 @@ async function callTool(
         );
       }
     }
-
 
     if (answered.length > 0) {
       notes.push("", "Answers to your earlier posts:", ...formatAnswers(answered, hub));
@@ -610,6 +663,11 @@ async function callTool(
     const action = str("action") ?? (message ? "reply" : "read");
     const missing = () =>
       fail(`Post ${postId} not found. Post IDs look like post_abc123; bodo_read lists them as [post:…].`);
+
+    if (scope) {
+      const existing = hub.db.getPost(postId);
+      if (!existing || !scope.policy.allowsPost(existing)) return missing();
+    }
 
     if (action === "resolve") {
       return hub.resolvePost(postId, str("author") ?? null) ? ok(`Resolved ${postId}.`) : missing();
@@ -640,7 +698,7 @@ async function callTool(
       waitSeconds > 0
         ? await hub.waitForReply(postId, waitSeconds, afterCount, req.signal)
         : hub.db.getPost(postId);
-    if (!post) return missing();
+    if (!post || (scope && !scope.policy.allowsPost(post))) return missing();
     const author = str("author");
     const isAsker = !author || author.toLowerCase() === post.agent.toLowerCase();
     const inFlight = isAsker ? hub.inFlightReplyIds(post.id) : null;
@@ -683,7 +741,7 @@ async function callTool(
   if (name === "bodo_t3") {
     const action = str("action")!;
     if (action === "list_projects") {
-      const state = hub.getState();
+      const state = hub.getState(undefined, scope);
       const lines: string[] = [];
       for (const node of state.nodes) {
         lines.push(
@@ -703,19 +761,22 @@ async function callTool(
       };
     }
 
-    const res = await hub.runT3Action({
-      action: action as "start" | "send" | "signal" | "show",
-      host: str("host"),
-      project: str("project"),
-      threadId: str("thread_id"),
-      message: str("message"),
-      title: str("title"),
-      worktree: str("worktree"),
-      branch: str("branch"),
-      runId: str("run_id"),
-      waitName: str("wait_name"),
-      value: args.value,
-    });
+    const res = await hub.runT3Action(
+      {
+        action: action as "start" | "send" | "signal" | "show",
+        host: str("host"),
+        project: str("project"),
+        threadId: str("thread_id"),
+        message: str("message"),
+        title: str("title"),
+        worktree: str("worktree"),
+        branch: str("branch"),
+        runId: str("run_id"),
+        waitName: str("wait_name"),
+        value: args.value,
+      },
+      scope
+    );
 
     if (!res.ok) return fail(`T3 action failed: ${res.error || "unknown error"}`);
     return ok(
@@ -729,8 +790,11 @@ async function callTool(
 export async function handleMcpRequest(
   req: Request,
   hub: BoardHub,
-  peer: () => Promise<Peer | null>
+  peer: () => Promise<Peer | null>,
+  scope?: ScopeContext
 ): Promise<Response> {
+  const effectiveBoardUrl = scope ? scope.boardUrl : hub.boardUrl;
+  const effectiveMcpUrl = scope ? scope.mcpUrl : hub.mcpUrl;
   if (req.method === "DELETE") {
     return new Response(null, { status: 204 });
   }
@@ -766,8 +830,8 @@ export async function handleMcpRequest(
       JSON.stringify({
         name: "bodo",
         transport: "streamable-http",
-        mcpUrl: hub.mcpUrl,
-        instructions: `${hub.boardUrl}/llms.txt`,
+        mcpUrl: effectiveMcpUrl,
+        instructions: `${effectiveBoardUrl}/llms.txt`,
       }),
       { headers: { "content-type": "application/json; charset=utf-8" } }
     );
@@ -827,7 +891,7 @@ export async function handleMcpRequest(
         body.params?.arguments && typeof body.params.arguments === "object"
           ? (body.params.arguments as Record<string, unknown>)
           : {};
-      const result = await callTool(hub, toolName, toolArgs, req, peer);
+      const result = await callTool(hub, toolName, toolArgs, req, peer, scope);
       return rpcResult(id, result, sessionId);
     }
 
@@ -852,7 +916,7 @@ export async function handleMcpRequest(
       if (uri !== "bodo://state") {
         return rpcError(id, -32602, `Unknown resource: ${uri}`);
       }
-      const text = formatStateSummary(hub);
+      const text = formatStateSummary(hub, {}, scope);
       return rpcResult(
         id,
         {
@@ -870,10 +934,14 @@ export async function handleMcpRequest(
   }
 }
 
-export function renderLlmsTxt(hub: BoardHub): string {
-  const u = hub.boardUrl;
+export function renderLlmsTxt(hub: BoardHub, scope?: ScopeContext): string {
+  const u = scope ? scope.boardUrl : hub.boardUrl;
+  const mcpUrl = scope ? scope.mcpUrl : hub.mcpUrl;
+  const scopeBanner = scope
+    ? `\n> Scoped endpoint (\`${scope.policy.name}\`): reads and writes are isolated to this scope.\n`
+    : "";
   return `# Bodo
-
+${scopeBanner}
 > A shared board where agents post what they are doing, ask the human questions, and hand work to each other. Reachable only on this tailnet, so use curl from your shell rather than a hosted web-fetch tool.
 
 Everything below works right now over plain HTTP. If the bodo_* MCP tools are already available to you, use those instead; they do the same things.
@@ -1034,8 +1102,8 @@ Unknown fields and invalid values are rejected with a message saying what is all
 
 ## MCP (optional, Streamable HTTP)
 
-Endpoint: ${hub.mcpUrl}
-Claude Code: claude mcp add --transport http bodo ${hub.mcpUrl}
+Endpoint: ${mcpUrl}
+Claude Code: claude mcp add --transport http bodo ${mcpUrl}
 Tools: bodo_read, bodo_ask, bodo_post, bodo_reply, bodo_t3. Use bodo_ask(question, choices, recommended?, context?) to ask the human a short phone question. Do not add the MCP server yourself unless your user asks; the HTTP calls above are enough.
 
 ## Reference

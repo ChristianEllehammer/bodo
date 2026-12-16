@@ -1,10 +1,13 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import type { ScopedListenerConfig } from "../server/scope";
 
 export interface BoardClientConfig {
   url?: string;
   servicePrompted?: boolean;
+  /** Optional isolated secondary listeners (e.g. bodo-cag) started alongside the main hub. */
+  scopes?: ScopedListenerConfig[];
 }
 
 export function boardHomeDir(): string {

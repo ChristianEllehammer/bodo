@@ -8,6 +8,11 @@ import { handleMcpRequest, renderLlmsTxt } from "./mcp";
 import { rejectCrossSite } from "./origin";
 import { callerIp, PeerLookup } from "./peers";
 import { PushSender, type PushOptions } from "./push";
+import {
+  createScopeContext,
+  type ScopeContext,
+  type ScopedListenerConfig,
+} from "./scope";
 
 export interface StartServerOptions {
   port?: number;
@@ -28,12 +33,23 @@ export interface StartServerOptions {
   humanActiveWindowMinutes?: number;
   /** Run automatic daily SQLite backups and retention pruning (default true for file DBs). */
   maintenance?: boolean;
+  /** Optional isolated secondary listeners sharing this DB/hub (e.g. bodo-cag). */
+  scopedListeners?: ScopedListenerConfig[];
+}
+
+export interface RunningScopedListener {
+  name: string;
+  config: ScopedListenerConfig;
+  scope: ScopeContext;
+  server: ReturnType<typeof Bun.serve>;
+  stop: () => void;
 }
 
 export interface RunningBoardServer {
   server: ReturnType<typeof Bun.serve>;
   hub: BoardHub;
   db: BoardDb;
+  scoped: RunningScopedListener[];
   stop: () => void;
 }
 
@@ -60,6 +76,85 @@ const LLMS_PATHS = new Set([
   "/claude.md",
   "/instructions",
 ]);
+
+function createFetchHandler(
+  hub: BoardHub,
+  peers: PeerLookup,
+  webDir: string,
+  scope?: ScopeContext
+) {
+  return async (req: Request, server: ReturnType<typeof Bun.serve>): Promise<Response> => {
+    const effectiveBoardUrl = scope ? scope.boardUrl : hub.boardUrl;
+    const refused = rejectCrossSite(req, effectiveBoardUrl);
+    if (refused) return Response.json({ error: refused }, { status: 403 });
+
+    if (req.method === "OPTIONS") return new Response(null, { status: 204 });
+
+    const url = new URL(req.url);
+    const peer = () => peers.find(callerIp(req, server.requestIP(req)?.address));
+
+    if (url.pathname === "/mcp") {
+      return handleMcpRequest(req, hub, peer, scope);
+    }
+
+    if (LLMS_PATHS.has(url.pathname.toLowerCase())) {
+      return new Response(renderLlmsTxt(hub, scope), {
+        headers: { "content-type": "text/plain; charset=utf-8" },
+      });
+    }
+
+    if (
+      (url.pathname === "/install.sh" || url.pathname === "/install") &&
+      req.method === "GET" &&
+      existsSync(INSTALL_SCRIPT_PATH)
+    ) {
+      return new Response(Bun.file(INSTALL_SCRIPT_PATH), {
+        headers: {
+          "content-type": "text/plain; charset=utf-8",
+          "cache-control": "no-cache",
+        },
+      });
+    }
+
+    if (url.pathname.startsWith("/api/")) {
+      const apiRes = await handleApiRequest(req, url, hub, peer, scope);
+      if (apiRes) return apiRes;
+      return Response.json(
+        { error: `No ${req.method} endpoint at ${url.pathname}.`, help: `${effectiveBoardUrl}/llms.txt` },
+        { status: 404 }
+      );
+    }
+
+    // Serve bundled web UI
+    const reqPath = url.pathname === "/" ? "/index.html" : url.pathname;
+    const safePath = path.normalize(reqPath).replace(/^(\.\.[/\\])+/, "");
+    const filePath = path.join(webDir, safePath);
+
+    if (!existsSync(path.join(webDir, "index.html"))) {
+      return new Response(
+        "Web UI not built yet. Run `bun run build:web`.\n",
+        { status: 503, headers: { "content-type": "text/plain" } }
+      );
+    }
+    // The UI has no client-side routes, so anything else is a wrong path.
+    if (!MIME[path.extname(filePath)] || !existsSync(filePath)) {
+      return new Response(
+        `Not found: ${url.pathname}\nAgents: instructions are at ${effectiveBoardUrl}/llms.txt\n`,
+        { status: 404, headers: { "content-type": "text/plain; charset=utf-8" } }
+      );
+    }
+
+    const ext = path.extname(filePath);
+    return new Response(Bun.file(filePath), {
+      headers: {
+        "content-type": MIME[ext] || "application/octet-stream",
+        // Names aren't hashed, so always revalidate or a rebuild looks stale for minutes
+        "cache-control": "no-cache",
+        ...(ext === ".html" ? { link: '</llms.txt>; rel="alternate"; type="text/plain"' } : {}),
+      },
+    });
+  };
+}
 
 export function startBoardServer(opts: StartServerOptions): RunningBoardServer {
   const port = opts.port ?? 3333;
@@ -88,85 +183,41 @@ export function startBoardServer(opts: StartServerOptions): RunningBoardServer {
     port,
     hostname,
     idleTimeout: 120,
-    async fetch(req, server) {
-      const refused = rejectCrossSite(req, hub.boardUrl);
-      if (refused) return Response.json({ error: refused }, { status: 403 });
-
-      if (req.method === "OPTIONS") return new Response(null, { status: 204 });
-
-      const url = new URL(req.url);
-      const peer = () => peers.find(callerIp(req, server.requestIP(req)?.address));
-
-      if (url.pathname === "/mcp") {
-        return handleMcpRequest(req, hub, peer);
-      }
-
-      if (LLMS_PATHS.has(url.pathname.toLowerCase())) {
-        return new Response(renderLlmsTxt(hub), {
-          headers: { "content-type": "text/plain; charset=utf-8" },
-        });
-      }
-
-      if (
-        (url.pathname === "/install.sh" || url.pathname === "/install") &&
-        req.method === "GET" &&
-        existsSync(INSTALL_SCRIPT_PATH)
-      ) {
-        return new Response(Bun.file(INSTALL_SCRIPT_PATH), {
-          headers: {
-            "content-type": "text/plain; charset=utf-8",
-            "cache-control": "no-cache",
-          },
-        });
-      }
-
-      if (url.pathname.startsWith("/api/")) {
-        const apiRes = await handleApiRequest(req, url, hub, peer);
-        if (apiRes) return apiRes;
-        return Response.json(
-          { error: `No ${req.method} endpoint at ${url.pathname}.`, help: `${hub.boardUrl}/llms.txt` },
-          { status: 404 }
-        );
-      }
-
-      // Serve bundled web UI
-      const reqPath = url.pathname === "/" ? "/index.html" : url.pathname;
-      const safePath = path.normalize(reqPath).replace(/^(\.\.[/\\])+/, "");
-      const filePath = path.join(webDir, safePath);
-
-      if (!existsSync(path.join(webDir, "index.html"))) {
-        return new Response(
-          "Web UI not built yet. Run `bun run build:web`.\n",
-          { status: 503, headers: { "content-type": "text/plain" } }
-        );
-      }
-      // The UI has no client-side routes, so anything else is a wrong path.
-      if (!MIME[path.extname(filePath)] || !existsSync(filePath)) {
-        return new Response(
-          `Not found: ${url.pathname}\nAgents: instructions are at ${hub.boardUrl}/llms.txt\n`,
-          { status: 404, headers: { "content-type": "text/plain; charset=utf-8" } }
-        );
-      }
-
-      const ext = path.extname(filePath);
-      return new Response(Bun.file(filePath), {
-        headers: {
-          "content-type": MIME[ext] || "application/octet-stream",
-          // Names aren't hashed, so always revalidate or a rebuild looks stale for minutes
-          "cache-control": "no-cache",
-          ...(ext === ".html" ? { link: '</llms.txt>; rel="alternate"; type="text/plain"' } : {}),
-        },
-      });
-    },
+    fetch: createFetchHandler(hub, peers, webDir),
   });
+
+  const scoped: RunningScopedListener[] = [];
+  for (const cfg of opts.scopedListeners ?? []) {
+    const scopeHost = cfg.hostname ?? "127.0.0.1";
+    const initialUrl = (cfg.url || "").trim().replace(/\/$/, "") || `http://127.0.0.1:${cfg.port}`;
+    const scope = createScopeContext(cfg, initialUrl);
+    const scopedServer = Bun.serve({
+      port: cfg.port,
+      hostname: scopeHost,
+      idleTimeout: 120,
+      fetch: createFetchHandler(hub, peers, webDir, scope),
+    });
+    if (!cfg.url && cfg.port === 0) {
+      scope.boardUrl = `http://127.0.0.1:${scopedServer.port}`;
+    }
+    scoped.push({
+      name: scope.policy.name,
+      config: cfg,
+      scope,
+      server: scopedServer,
+      stop: () => scopedServer.stop(true),
+    });
+  }
 
   return {
     server,
     hub,
     db,
+    scoped,
     stop: () => {
       maintenance?.stop();
       hub.stop();
+      for (const s of scoped) s.stop();
       server.stop(true);
       db.close();
     },

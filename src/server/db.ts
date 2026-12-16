@@ -17,6 +17,7 @@ import type {
   WorkState,
 } from "../shared/types";
 import { type ImageInfo, MAX_IMAGES_PER_POST } from "./images";
+import type { ScopePolicy } from "./scope";
 import { validateWebhookUrl } from "./webhook";
 
 export interface PushSubscriptionKeys {
@@ -77,6 +78,18 @@ function buildPresenceKey(
   return `${agent}@${host}:${repo?.toLowerCase() || "_"}:${scope}`;
 }
 
+function scopePostSql(
+  policy: ScopePolicy,
+  alias = ""
+): { clause: string; params: [string, string, string] } {
+  const col = (name: string) => (alias ? `${alias}.${name}` : name);
+  const shortHost = `lower(CASE WHEN instr(${col("host")}, '.') > 0 THEN substr(${col("host")}, 1, instr(${col("host")}, '.') - 1) ELSE ${col("host")} END)`;
+  return {
+    clause: `((${col("scope")} IS NOT NULL AND lower(${col("scope")}) = ?) OR (${col("scope")} IS NULL AND ${shortHost} IN (SELECT value FROM json_each(?)) AND (${col("repo")} IS NULL OR lower(${col("repo")}) IN (SELECT value FROM json_each(?)))))`,
+    params: [policy.name, JSON.stringify([...policy.hosts]), JSON.stringify([...policy.repos])],
+  };
+}
+
 export class BoardDb {
   readonly db: Database;
 
@@ -125,6 +138,11 @@ export class BoardDb {
         width INTEGER NOT NULL,
         height INTEGER NOT NULL,
         data BLOB NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS image_scopes (
+        image_id TEXT NOT NULL REFERENCES images(id) ON DELETE CASCADE,
+        scope TEXT NOT NULL,
+        PRIMARY KEY (image_id, scope)
       );
       CREATE TABLE IF NOT EXISTS replies (
         id TEXT PRIMARY KEY,
@@ -229,6 +247,7 @@ export class BoardDb {
       `ALTER TABLE posts ADD COLUMN delivery_claim TEXT;`,
       `ALTER TABLE posts ADD COLUMN callback_url TEXT;`,
       `ALTER TABLE posts ADD COLUMN callback_secret TEXT;`,
+      `ALTER TABLE posts ADD COLUMN scope TEXT;`,
       // Nobody recorded who saw these answers; '' means unknown
       `ALTER TABLE posts ADD COLUMN picked_up_at TEXT;
        UPDATE posts SET picked_up_at = '' WHERE resolved_at IS NOT NULL;`,
@@ -239,6 +258,7 @@ export class BoardDb {
         // Column already exists
       }
     }
+    this.db.exec(`CREATE INDEX IF NOT EXISTS idx_posts_scope ON posts(scope);`);
   }
 
   createPost(input: CreatePostInput, fallbackHost: string): Post {
@@ -280,24 +300,39 @@ export class BoardDb {
     const checkedCallback = input.callbackUrl ? validateWebhookUrl(input.callbackUrl) : null;
     const callbackUrl = checkedCallback?.ok ? checkedCallback.url : null;
     const callbackSecret = callbackUrl ? input.callbackSecret?.trim() || null : null;
+    const scope = input.scope?.trim().toLowerCase() || null;
 
     if (replaceKey) {
-      // A monitor's last check gives way to its new one, unless someone answered it
-      this.db
-        .query(
-          `DELETE FROM posts
-           WHERE lower(agent) = lower(?1) AND replace_key = ?2
-             AND rex_block IS ?3 AND (?3 IS NULL OR host = ?4)
-             AND NOT EXISTS (SELECT 1 FROM replies r WHERE r.post_id = posts.id)
-             AND NOT (state IN ('needs-you', 'blocked') AND resolved_at IS NULL)`
-        )
-        .run(agent, replaceKey, rexBlock, host);
+      // A monitor's last check gives way to its new one, unless someone answered it.
+      // Scoped posts can only replace posts within the same scope.
+      if (scope) {
+        this.db
+          .query(
+            `DELETE FROM posts
+             WHERE lower(agent) = lower(?1) AND replace_key = ?2
+               AND rex_block IS ?3 AND (?3 IS NULL OR host = ?4)
+               AND lower(scope) = ?5
+               AND NOT EXISTS (SELECT 1 FROM replies r WHERE r.post_id = posts.id)
+               AND NOT (state IN ('needs-you', 'blocked') AND resolved_at IS NULL)`
+          )
+          .run(agent, replaceKey, rexBlock, host, scope);
+      } else {
+        this.db
+          .query(
+            `DELETE FROM posts
+             WHERE lower(agent) = lower(?1) AND replace_key = ?2
+               AND rex_block IS ?3 AND (?3 IS NULL OR host = ?4)
+               AND NOT EXISTS (SELECT 1 FROM replies r WHERE r.post_id = posts.id)
+               AND NOT (state IN ('needs-you', 'blocked') AND resolved_at IS NULL)`
+          )
+          .run(agent, replaceKey, rexBlock, host);
+      }
     }
 
     this.db
       .query(
-        `INSERT INTO posts (id, created_at, agent, source, host, repo, branch, topic, to_target, state, message, thread_id, choices_json, recommended, details, multi_select, images_json, action_url, touches_json, expires_at, replace_key, callback_url, callback_secret, rex_block, rex_session, resolved_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, NULL)`
+        `INSERT INTO posts (id, created_at, agent, source, host, repo, branch, topic, to_target, state, message, thread_id, choices_json, recommended, details, multi_select, images_json, action_url, touches_json, expires_at, replace_key, callback_url, callback_secret, rex_block, rex_session, scope, resolved_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, NULL)`
       )
       .run(
         id,
@@ -324,7 +359,8 @@ export class BoardDb {
         callbackUrl,
         callbackSecret,
         rexBlock,
-        rexSession
+        rexSession,
+        scope
       );
 
     if (input.supersedes) {
@@ -393,21 +429,40 @@ export class BoardDb {
         threadId,
         rexBlock,
         topic,
+        scope,
       });
-      // A done for one task closes that task's questions, and leaves the agent's others open
-      this.db
-        .query(
-          `UPDATE posts
-           SET resolved_at = ?1, resolved_by = ?2
-           WHERE agent = ?2
-             AND rex_block IS ?8
-             AND ((?8 IS NOT NULL AND host = ?3) OR thread_id = ?6
-                  OR (host = ?3 AND lower(repo) IS lower(?4) AND branch IS ?5
-                      AND (?6 IS NULL OR thread_id IS NULL)))
-             AND (?7 IS NULL OR topic IS NULL OR lower(topic) = lower(?7))
-             AND state IN ('needs-you', 'blocked') AND resolved_at IS NULL`
-        )
-        .run(createdAt, agent, cleared?.host ?? host, repo, cleared ? cleared.branch : branch, threadId, topic, rexBlock);
+      // A done for one task closes that task's questions, and leaves the agent's others open.
+      // Scoped posts never close questions outside their scope.
+      if (scope) {
+        this.db
+          .query(
+            `UPDATE posts
+             SET resolved_at = ?1, resolved_by = ?2
+             WHERE agent = ?2
+               AND rex_block IS ?8
+               AND (lower(scope) = ?9 OR (scope IS NULL AND lower(host) = lower(?3)))
+               AND ((?8 IS NOT NULL AND host = ?3) OR thread_id = ?6
+                    OR (host = ?3 AND lower(repo) IS lower(?4) AND branch IS ?5
+                        AND (?6 IS NULL OR thread_id IS NULL)))
+               AND (?7 IS NULL OR topic IS NULL OR lower(topic) = lower(?7))
+               AND state IN ('needs-you', 'blocked') AND resolved_at IS NULL`
+          )
+          .run(createdAt, agent, cleared?.host ?? host, repo, cleared ? cleared.branch : branch, threadId, topic, rexBlock, scope);
+      } else {
+        this.db
+          .query(
+            `UPDATE posts
+             SET resolved_at = ?1, resolved_by = ?2
+             WHERE agent = ?2
+               AND rex_block IS ?8
+               AND ((?8 IS NOT NULL AND host = ?3) OR thread_id = ?6
+                    OR (host = ?3 AND lower(repo) IS lower(?4) AND branch IS ?5
+                        AND (?6 IS NULL OR thread_id IS NULL)))
+               AND (?7 IS NULL OR topic IS NULL OR lower(topic) = lower(?7))
+               AND state IN ('needs-you', 'blocked') AND resolved_at IS NULL`
+          )
+          .run(createdAt, agent, cleared?.host ?? host, repo, cleared ? cleared.branch : branch, threadId, topic, rexBlock);
+      }
     }
 
     return {
@@ -437,6 +492,7 @@ export class BoardDb {
       resolvedAt: null,
       pickup: null,
       nudgedAt: null,
+      scope,
       replies: [],
     };
   }
@@ -456,6 +512,7 @@ export class BoardDb {
     threadId: string | null;
     rexBlock: string | null;
     topic: string | null;
+    scope?: string | null;
   }): { host: string; branch: string | null } | null {
     const take = (row: Record<string, unknown>) => {
       this.db.query(`DELETE FROM presence WHERE key = ?1`).run(String(row.key));
@@ -464,20 +521,28 @@ export class BoardDb {
     // Finishing one task leaves the row for another one the agent is on
     const otherTask = (row: Record<string, unknown>) =>
       Boolean(done.topic && row.topic && String(row.topic).toLowerCase() !== done.topic.toLowerCase());
+    const inSameScope = (row: Record<string, unknown>) => {
+      if (!done.scope) return true;
+      const post = this.getPost(String(row.post_id));
+      if (post?.scope) return post.scope.toLowerCase() === done.scope.toLowerCase();
+      return Boolean(done.host && String(row.host).toLowerCase() === done.host.toLowerCase());
+    };
 
     const exact = this.db
-      .query(`SELECT key, host, branch, topic FROM presence WHERE key = ?1`)
+      .query(`SELECT key, host, branch, topic, post_id FROM presence WHERE key = ?1`)
       .get(done.key) as Record<string, unknown> | null;
-    if (exact) return otherTask(exact) ? null : take(exact);
+    if (exact) return otherTask(exact) || !inSameScope(exact) ? null : take(exact);
 
     if (done.rexBlock) return null;
     const candidates = this.listPresenceFor(done.agent, done.repo).filter(
       (r) =>
-        !r.rex_block && (!done.host || r.host === done.host) &&
+        !r.rex_block &&
+        (!done.host || r.host === done.host) &&
         // Another thread's row is another session
         (!done.threadId || !r.thread_id) &&
         (!done.branch || !r.branch || r.branch === done.branch) &&
-        !otherTask(r)
+        !otherTask(r) &&
+        inSameScope(r)
     );
     return candidates.length === 1 ? take(candidates[0]!) : null;
   }
@@ -489,19 +554,46 @@ export class BoardDb {
   }
 
   /** Branches (or null) this agent is still shown as active on for a repo. */
-  activeScopes(agent: string, repo: string | null): Array<{ host: string; branch: string | null; topic: string | null }> {
-    return this.listPresenceFor(agent, repo).map((r) => ({
-      host: String(r.host),
-      branch: r.branch ? String(r.branch) : null,
-      topic: r.topic ? String(r.topic) : null,
-    }));
+  activeScopes(
+    agent: string,
+    repo: string | null,
+    policy?: ScopePolicy
+  ): Array<{ host: string; branch: string | null; topic: string | null }> {
+    return this.listPresenceFor(agent, repo)
+      .filter((r) => {
+        if (!policy) return true;
+        const post = this.getPost(String(r.post_id));
+        return policy.allowsPresence(
+          { host: String(r.host), repo: r.repo ? String(r.repo) : null },
+          post
+        );
+      })
+      .map((r) => ({
+        host: String(r.host),
+        branch: r.branch ? String(r.branch) : null,
+        topic: r.topic ? String(r.topic) : null,
+      }));
   }
 
-  activeSessions(agent: string, repo: string): Array<{ host: string; threadId: string | null }> {
-    return this.listPresenceFor(agent, repo).filter((r) => !r.rex_block).map((r) => ({
-      host: String(r.host),
-      threadId: r.thread_id ? String(r.thread_id) : null,
-    }));
+  activeSessions(
+    agent: string,
+    repo: string,
+    policy?: ScopePolicy
+  ): Array<{ host: string; threadId: string | null }> {
+    return this.listPresenceFor(agent, repo)
+      .filter((r) => {
+        if (r.rex_block) return false;
+        if (!policy) return true;
+        const post = this.getPost(String(r.post_id));
+        return policy.allowsPresence(
+          { host: String(r.host), repo: r.repo ? String(r.repo) : null },
+          post
+        );
+      })
+      .map((r) => ({
+        host: String(r.host),
+        threadId: r.thread_id ? String(r.thread_id) : null,
+      }));
   }
 
   /**
@@ -542,17 +634,21 @@ export class BoardDb {
       rexBlock?: string | null;
       withinHours?: number;
       limit?: number;
+      policy?: ScopePolicy;
     } = {}
   ): Post[] {
     const cutoff = new Date(Date.now() - (opts.withinHours ?? 48) * 3_600_000).toISOString();
+    const scoped = opts.policy ? scopePostSql(opts.policy, "p") : null;
+    const scopeClause = scoped ? `AND ${scoped.clause}` : "";
     const rows = this.db
       .query(
         `SELECT p.* FROM posts p
-         WHERE lower(p.agent) = lower(?1) AND p.created_at >= ?2
-           AND (?3 IS NULL OR lower(p.repo) = lower(?3))
-           AND (?4 IS NULL OR p.host = ?4)
-           AND (?5 IS NULL OR p.thread_id IS NULL OR p.thread_id = ?5)
-           AND p.rex_block IS ?7 AND (?7 IS NULL OR ?4 IS NOT NULL)
+         WHERE lower(p.agent) = lower(?) AND p.created_at >= ?
+           AND (? IS NULL OR lower(p.repo) = lower(?))
+           AND (? IS NULL OR p.host = ?)
+           AND (? IS NULL OR p.thread_id IS NULL OR p.thread_id = ?)
+           AND p.rex_block IS ? AND (? IS NULL OR ? IS NOT NULL)
+           ${scopeClause}
            AND (
              max(
                coalesce((SELECT max(r.created_at) FROM replies r
@@ -571,22 +667,29 @@ export class BoardDb {
            AND p.delivery_claim IS NULL
            AND NOT (lower(coalesce(p.resolved_by, '')) = lower(p.agent)
                     AND NOT EXISTS (SELECT 1 FROM replies r WHERE r.post_id = p.id AND lower(r.author) <> lower(p.agent)))
-         ORDER BY p.created_at DESC LIMIT ?6`
+         ORDER BY p.created_at DESC LIMIT ?`
       )
       .all(
         agent,
         cutoff,
         normalizeRepo(opts.repo),
+        normalizeRepo(opts.repo),
+        opts.host ?? null,
         opts.host ?? null,
         opts.threadId ?? null,
-        opts.limit ?? 10,
-        opts.rexBlock ?? null
+        opts.threadId ?? null,
+        opts.rexBlock ?? null,
+        opts.rexBlock ?? null,
+        opts.host ?? null,
+        ...(scoped ? scoped.params : []),
+        opts.limit ?? 10
       ) as Record<
       string,
       unknown
     >[];
     const replies = this.listRepliesForPosts(rows.map((r) => String(r.id)));
-    return rows.map((r) => this.mapPost(r, replies.get(String(r.id)) || []));
+    const posts = rows.map((r) => this.mapPost(r, replies.get(String(r.id)) || []));
+    return opts.policy ? posts.filter((p) => opts.policy!.allowsPost(p)) : posts;
   }
 
   /** The asker has seen the human's answer. Returns whether that was news. */
@@ -725,6 +828,7 @@ export class BoardDb {
     source?: PostSource;
     since?: string;
     forTarget?: string;
+    policy?: ScopePolicy;
   }): Post[] {
     const limit = Math.min(Math.max(opts?.limit ?? 60, 1), 200);
     const clauses: string[] = [];
@@ -754,6 +858,11 @@ export class BoardDb {
       clauses.push(`lower(to_target) = lower(?)`);
       params.push(opts.forTarget.replace(/^@/, ""));
     }
+    if (opts?.policy) {
+      const scoped = scopePostSql(opts.policy);
+      clauses.push(scoped.clause);
+      params.push(...scoped.params);
+    }
 
     const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
     const rows = this.db
@@ -762,35 +871,42 @@ export class BoardDb {
 
     const ids = rows.map((r) => String(r.id));
     const repliesByPost = this.listRepliesForPosts(ids);
-    return rows.map((r) => this.mapPost(r, repliesByPost.get(String(r.id)) || []));
+    const posts = rows.map((r) => this.mapPost(r, repliesByPost.get(String(r.id)) || []));
+    return opts?.policy ? posts.filter((p) => opts.policy!.allowsPost(p)) : posts;
   }
 
   /** Open questions. */
-  listUnresolvedAttentionPosts(): Post[] {
+  listUnresolvedAttentionPosts(policy?: ScopePolicy): Post[] {
+    const scoped = policy ? scopePostSql(policy) : null;
     const rows = this.db
       .query(
         `SELECT * FROM posts
          WHERE state IN ('needs-you', 'blocked') AND resolved_at IS NULL
+           ${scoped ? `AND ${scoped.clause}` : ""}
          ORDER BY created_at DESC, rowid DESC LIMIT 50`
       )
-      .all() as Record<string, unknown>[];
+      .all(...(scoped ? scoped.params : [])) as Record<string, unknown>[];
     const ids = rows.map((r) => String(r.id));
     const repliesByPost = this.listRepliesForPosts(ids);
-    return rows.map((r) => this.mapPost(r, repliesByPost.get(String(r.id)) || []));
+    const posts = rows.map((r) => this.mapPost(r, repliesByPost.get(String(r.id)) || []));
+    return policy ? posts.filter((p) => policy.allowsPost(p)) : posts;
   }
 
   /** Open tasks for the human (state = 'todo'). */
-  listOpenTodos(): Post[] {
+  listOpenTodos(policy?: ScopePolicy): Post[] {
+    const scoped = policy ? scopePostSql(policy) : null;
     const rows = this.db
       .query(
         `SELECT * FROM posts
          WHERE state = 'todo' AND resolved_at IS NULL
+           ${scoped ? `AND ${scoped.clause}` : ""}
          ORDER BY created_at DESC, rowid DESC LIMIT 100`
       )
-      .all() as Record<string, unknown>[];
+      .all(...(scoped ? scoped.params : [])) as Record<string, unknown>[];
     const ids = rows.map((r) => String(r.id));
     const repliesByPost = this.listRepliesForPosts(ids);
-    return rows.map((r) => this.mapPost(r, repliesByPost.get(String(r.id)) || []));
+    const posts = rows.map((r) => this.mapPost(r, repliesByPost.get(String(r.id)) || []));
+    return policy ? posts.filter((p) => policy.allowsPost(p)) : posts;
   }
 
   /** Moves an open question/blocker onto the human's task list without buzzing. */
@@ -1228,6 +1344,7 @@ export class BoardDb {
             ? "picked-up"
             : "waiting",
       nudgedAt: row.nudged_at ? String(row.nudged_at) : null,
+      scope: row.scope ? String(row.scope) : null,
       replies,
     };
   }
@@ -1236,9 +1353,9 @@ export class BoardDb {
    * What is wrong with a post's references, said so the agent can fix it, or null. Checked before
    * posting, so a bad one posts nothing.
    */
-  checkPost(input: CreatePostInput): string | null {
+  checkPost(input: CreatePostInput, policy?: ScopePolicy): string | null {
     try {
-      this.findImages(input.images ?? []);
+      this.findImages(input.images ?? [], policy);
     } catch (err) {
       if (err instanceof UnknownImageError) return err.message;
       throw err;
@@ -1250,7 +1367,7 @@ export class BoardDb {
     }
     if (input.supersedes) {
       const old = this.getPost(input.supersedes.trim());
-      if (!old) return `no post \`${input.supersedes}\` to replace.`;
+      if (!old || (policy && !policy.allowsPost(old))) return `no post \`${input.supersedes}\` to replace.`;
       if ((old.rexBlock || input.rexBlock) && (old.rexBlock !== input.rexBlock || old.host !== input.host)) {
         return "A Rex post can only replace a post from the same pane.";
       }
@@ -1275,49 +1392,63 @@ export class BoardDb {
   }
 
   /** Questions the human answered, newest first. */
-  listDecisions(opts: { repo?: string; agent?: string; since?: string; limit?: number } = {}): Decision[] {
+  listDecisions(
+    opts: { repo?: string; agent?: string; since?: string; limit?: number; policy?: ScopePolicy } = {}
+  ): Decision[] {
+    const scoped = opts.policy ? scopePostSql(opts.policy, "p") : null;
     const rows = this.db
       .query(
         `SELECT p.* FROM posts p
          WHERE p.state IN ('needs-you', 'blocked')
            AND EXISTS (SELECT 1 FROM replies r WHERE r.post_id = p.id AND r.source IN ('human', 'cli'))
-           AND (?1 IS NULL OR lower(p.repo) = lower(?1))
-           AND (?2 IS NULL OR lower(p.agent) = lower(?2))
-           AND (?3 IS NULL OR p.created_at > ?3)
-         ORDER BY p.created_at DESC, p.rowid DESC LIMIT ?4`
+           AND (? IS NULL OR lower(p.repo) = lower(?))
+           AND (? IS NULL OR lower(p.agent) = lower(?))
+           AND (? IS NULL OR p.created_at > ?)
+           ${scoped ? `AND ${scoped.clause}` : ""}
+         ORDER BY p.created_at DESC, p.rowid DESC LIMIT ?`
       )
       .all(
         normalizeRepo(opts.repo),
+        normalizeRepo(opts.repo),
+        opts.agent?.trim() || null,
         opts.agent?.trim() || null,
         opts.since ?? null,
+        opts.since ?? null,
+        ...(scoped ? scoped.params : []),
         Math.min(Math.max(opts.limit ?? 25, 1), 200)
       ) as Record<string, unknown>[];
     const replies = this.listRepliesForPosts(rows.map((r) => String(r.id)));
-    return rows.map((row) => {
-      const p = this.mapPost(row, replies.get(String(row.id)) || []);
-      return {
-        postId: p.id,
-        agent: p.agent,
-        repo: p.repo,
-        topic: p.topic,
-        question: p.message,
-        choices: p.choices,
-        askedAt: p.createdAt,
-        answers: p.replies
-          .filter((r) => r.source === "human" || r.source === "cli")
-          .map((r) => ({ message: r.message, author: r.author, source: r.source, at: r.createdAt })),
-      };
-    });
+    const posts = rows
+      .map((row) => this.mapPost(row, replies.get(String(row.id)) || []))
+      .filter((p) => !opts.policy || opts.policy.allowsPost(p));
+    return posts.map((p) => ({
+      postId: p.id,
+      agent: p.agent,
+      repo: p.repo,
+      topic: p.topic,
+      question: p.message,
+      choices: p.choices,
+      askedAt: p.createdAt,
+      answers: p.replies
+        .filter((r) => r.source === "human" || r.source === "cli")
+        .map((r) => ({ message: r.message, author: r.author, source: r.source, at: r.createdAt })),
+    }));
   }
 
   /** Stores an image, once per picture: the same bytes get the same ID. */
-  saveImage(bytes: Uint8Array, info: ImageInfo): PostImage {
+  saveImage(bytes: Uint8Array, info: ImageInfo, scope?: string | null): PostImage {
     const id = `img_${new Bun.CryptoHasher("sha256").update(bytes).digest("hex").slice(0, 20)}`;
     this.db
       .query(
         `INSERT OR IGNORE INTO images (id, created_at, mime, width, height, data) VALUES (?1, ?2, ?3, ?4, ?5, ?6)`
       )
       .run(id, new Date().toISOString(), info.mime, info.width, info.height, bytes);
+    const cleanScope = scope?.trim().toLowerCase() || null;
+    if (cleanScope) {
+      this.db
+        .query(`INSERT OR IGNORE INTO image_scopes (image_id, scope) VALUES (?1, ?2)`)
+        .run(id, cleanScope);
+    }
     return { id, width: info.width, height: info.height };
   }
 
@@ -1328,15 +1459,44 @@ export class BoardDb {
     return row ?? null;
   }
 
+  /** Whether an image was uploaded under `policy` or attached to a post allowed by `policy`. */
+  isImageInScope(id: string, policy: ScopePolicy): boolean {
+    const direct = this.db
+      .query(`SELECT 1 FROM image_scopes WHERE image_id = ?1 AND lower(scope) = ?2 LIMIT 1`)
+      .get(id, policy.name);
+    if (direct) return true;
+    const rows = this.db
+      .query(`SELECT scope, host, repo, images_json FROM posts WHERE images_json LIKE ?1`)
+      .all(`%"${id}"%`) as Array<{
+      scope: string | null;
+      host: string;
+      repo: string | null;
+      images_json: string | null;
+    }>;
+    for (const row of rows) {
+      if (!parseImages(row.images_json).some((img) => img.id === id)) continue;
+      if (
+        policy.allowsPost({
+          scope: row.scope,
+          host: row.host,
+          repo: row.repo,
+        })
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /** The uploaded images these IDs name, in order. Throws on one that was never uploaded. */
-  findImages(ids: string[]): PostImage[] {
+  findImages(ids: string[], policy?: ScopePolicy): PostImage[] {
     const unique = [...new Set(ids.map((i) => i.trim()).filter(Boolean))];
     if (unique.length > MAX_IMAGES_PER_POST) {
       throw new UnknownImageError(`at most ${MAX_IMAGES_PER_POST} images per post (got ${unique.length}).`);
     }
     return unique.map((id) => {
       const row = this.db.query(`SELECT id, width, height FROM images WHERE id = ?1`).get(id) as PostImage | null;
-      if (!row) {
+      if (!row || (policy && !this.isImageInScope(id, policy))) {
         throw new UnknownImageError(
           `no uploaded image \`${id}\`. Upload it first: POST the file's bytes to /api/images, then pass the \`id\` it returns.`
         );

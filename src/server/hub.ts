@@ -16,6 +16,7 @@ import type {
 import { normalizeRepo, type BoardDb, type StoredT3Node } from "./db";
 import { RexWatchers } from "./rex";
 import type { Peer } from "./peers";
+import type { ScopeContext } from "./scope";
 import { executeLocalT3Action } from "../t3/actions";
 import type { PushSender } from "./push";
 import { closingSentences, refersToBodo, splitQuestion, waitingPhrase } from "./waiting";
@@ -150,20 +151,25 @@ export class BoardHub {
     }
   }
 
-  getState(filter?: {
-    repo?: string;
-    host?: string;
-    limit?: number;
-    since?: string;
-  }): BoardState {
+  getState(
+    filter?: {
+      repo?: string;
+      host?: string;
+      limit?: number;
+      since?: string;
+    },
+    scope?: ScopeContext
+  ): BoardState {
     if (filter?.repo) filter = { ...filter, repo: normalizeRepo(filter.repo) ?? filter.repo };
+    const policy = scope?.policy;
     const nowMs = Date.now();
-    const storedNodes = this.db.listT3Nodes();
+    const allStoredNodes = this.db.listT3Nodes();
+    const storedNodes = policy ? allStoredNodes.filter((n) => policy.allowsNode(n)) : allStoredNodes;
     const nodes: T3NodeSummary[] = [];
     const t3Threads: T3Thread[] = [];
     const needsYou: NeedsYouItem[] = [];
     const askedOnBoard = new Set(
-      this.db.listUnresolvedAttentionPosts().flatMap((p) => (p.threadId ? [p.threadId] : []))
+      this.db.listUnresolvedAttentionPosts(policy).flatMap((p) => (p.threadId ? [p.threadId] : []))
     );
     const resolvedOnBoard = this.db.listLatestResolvedAttentionByThread();
     const dismissedItems = this.db.listDismissedItemIds();
@@ -328,7 +334,7 @@ export class BoardHub {
       return b.updatedAt.localeCompare(a.updatedAt);
     });
 
-    const attentionPosts = this.db.listUnresolvedAttentionPosts().filter((p) => {
+    const attentionPosts = this.db.listUnresolvedAttentionPosts(policy).filter((p) => {
       if (filter?.host && p.host !== filter.host) return false;
       if (filter?.repo && p.repo?.toLowerCase() !== filter.repo.toLowerCase()) return false;
       return true;
@@ -377,12 +383,15 @@ export class BoardHub {
 
     const onlineHosts = new Set(nodes.filter((n) => n.online).map((n) => n.host));
     const quietCutoffMs = nowMs - this.quietAfterMinutes * 60 * 1000;
-    const presence = this.db.listActivePresence(this.presenceTtlMinutes).map((a) => ({
-      ...withDestination(a),
-      quiet:
-        Date.parse(a.updatedAt) < quietCutoffMs &&
-        !(a.threadHost && onlineHosts.has(a.threadHost)),
-    }));
+    const presence = this.db
+      .listActivePresence(this.presenceTtlMinutes)
+      .filter((a) => !policy || policy.allowsPresence(a, this.db.getPost(a.postId)))
+      .map((a) => ({
+        ...withDestination(a),
+        quiet:
+          Date.parse(a.updatedAt) < quietCutoffMs &&
+          !(a.threadHost && onlineHosts.has(a.threadHost)),
+      }));
     const listedThreads = t3Threads.slice(0, 40);
     const running = new Set(
       listedThreads
@@ -421,6 +430,7 @@ export class BoardHub {
         repo: filter?.repo,
         host: filter?.host,
         since: filter?.since,
+        policy,
       })
       .map(withDestination)
       .map((p) =>
@@ -434,7 +444,7 @@ export class BoardHub {
       );
 
     const todos = this.db
-      .listOpenTodos()
+      .listOpenTodos(policy)
       .filter((p) => {
         if (filter?.host && p.host !== filter.host) return false;
         if (filter?.repo && p.repo?.toLowerCase() !== filter.repo.toLowerCase()) return false;
@@ -445,13 +455,13 @@ export class BoardHub {
         t3Url: (p.threadId && threadUrls.get(p.threadId)) || null,
       }));
 
-    if (!filter) this.hasGracedStop = sawGracedStop;
+    if (!filter && !scope) this.hasGracedStop = sawGracedStop;
 
     return {
       generatedAt: new Date(nowMs).toISOString(),
-      boardUrl: this.boardUrl,
-      mcpUrl: this.mcpUrl,
-      hubHost: this.hubHost,
+      boardUrl: scope ? scope.boardUrl : this.boardUrl,
+      mcpUrl: scope ? scope.mcpUrl : this.mcpUrl,
+      hubHost: scope ? scope.policy.name : this.hubHost,
       needsYou,
       todos,
       now: {
@@ -460,18 +470,19 @@ export class BoardHub {
       },
       stream,
       nodes,
-      hooks: this.db.listAgentHooks(),
+      ...(scope ? {} : { hooks: this.db.listAgentHooks() }),
     };
   }
 
   findActiveOverlaps(
     repo: string | null,
     branch: string | null,
-    self?: { postId: string; threadId: string | null }
+    self?: { postId: string; threadId: string | null },
+    scope?: ScopeContext
   ): string[] {
     const repoLower = normalizeRepo(repo)?.toLowerCase();
     if (!repo || !repoLower) return [];
-    const state = this.getState({ repo });
+    const state = this.getState({ repo }, scope);
     const hits: string[] = [];
 
     for (const a of state.now.agents) {
@@ -499,10 +510,15 @@ export class BoardHub {
    * Other active agents on the same repo that said they are changing any of the same PRs or
    * paths. Branches don't show this when every agent has its own worktree.
    */
-  findTouchOverlaps(repo: string | null, touches: string[], self: { postId: string; threadId: string | null }): string[] {
+  findTouchOverlaps(
+    repo: string | null,
+    touches: string[],
+    self: { postId: string; threadId: string | null },
+    scope?: ScopeContext
+  ): string[] {
     const repoLower = normalizeRepo(repo)?.toLowerCase();
     if (!repoLower || touches.length === 0) return [];
-    const state = this.getState({ repo: repoLower });
+    const state = this.getState({ repo: repoLower }, scope);
     const active = [
       ...state.now.agents.map((a) => ({ postId: a.postId, threadId: a.threadId, agent: a.agent, host: a.host })),
       ...state.now.t3Threads.flatMap((t) =>
@@ -566,7 +582,12 @@ export class BoardHub {
   }
 
   /** Use the same machine identity for Rex posts, scoped reads and watcher registration. */
-  rexHost(host: string | undefined, peer: Peer | null): string {
+  rexHost(host: string | undefined, peer: Peer | null, scope?: ScopeContext): string {
+    if (scope) {
+      const peerHost = peer ? (peer.self ? this.hubHost : peer.name) : null;
+      if (peerHost && scope.policy.allowsHost(peerHost)) return peerHost.toLowerCase();
+      return (host?.trim() || "").toLowerCase();
+    }
     return (peer ? (peer.self ? this.hubHost : peer.name) : host?.trim() || this.hubHost).toLowerCase();
   }
 
@@ -574,8 +595,8 @@ export class BoardHub {
    * Where a post really comes from. Its T3 thread settles it, then a machine we
    * know by that name, then the machine the request came from.
    */
-  normalizePost<T extends CreatePostInput>(input: T, peer: Peer | null): T {
-    return this.normalizePostWithMeta(input, peer).input;
+  normalizePost<T extends CreatePostInput>(input: T, peer: Peer | null, scope?: ScopeContext): T {
+    return this.normalizePostWithMeta(input, peer, scope).input;
   }
 
   /**
@@ -584,22 +605,26 @@ export class BoardHub {
    */
   normalizePostWithMeta<T extends CreatePostInput>(
     input: T,
-    peer: Peer | null
-  ): { input: T; inferredThreadId: boolean } {
+    peer: Peer | null,
+    scope?: ScopeContext
+  ): { input: T; inferredThreadId: boolean; scopeError?: string } {
+    const policy = scope?.policy;
     if (input.rexBlock) {
       return {
-        input: { ...input, host: this.rexHost(input.host, peer), repo: normalizeRepo(input.repo) },
+        input: { ...input, host: this.rexHost(input.host, peer, scope), repo: normalizeRepo(input.repo) },
         inferredThreadId: false,
       };
     }
-    const nodes = this.db.listT3Nodes();
-    const ownerOf = (id: string) => {
-      for (const node of nodes) {
+    const allNodes = this.db.listT3Nodes();
+    const nodes = policy ? allNodes.filter((n) => policy.allowsNode(n)) : allNodes;
+    const ownerIn = (list: StoredT3Node[], id: string) => {
+      for (const node of list) {
         const thread = node.payload.threads.find((t) => t.id === id);
         if (thread) return { host: node.host, thread };
       }
       return null;
     };
+    const ownerOf = (id: string) => ownerIn(nodes, id);
 
     let threadId = input.threadId?.trim().replace(/^\[(.*)\]$/, "$1") || null;
     // The variable's name instead of its value, when the shell didn't have it
@@ -616,10 +641,24 @@ export class BoardHub {
     if (threadId && bare && bare !== threadId && !ownerOf(threadId) && ownerOf(bare)) threadId = bare;
     const owner = threadId ? ownerOf(threadId) : null;
 
+    // On a scoped listener, refuse a threadId that belongs to a host outside the scope
+    if (policy && threadId && !owner) {
+      const foreignOwner = ownerIn(allNodes, threadId) ?? (bare ? ownerIn(allNodes, bare) : null);
+      if (foreignOwner && !policy.allowsHost(foreignOwner.host)) {
+        return {
+          input,
+          inferredThreadId: false,
+          scopeError: `Thread "${threadId}" is outside scope "${policy.name}".`,
+        };
+      }
+    }
+
     const named = (name: string | null | undefined): string | null => {
       const label = name?.trim().toLowerCase().split(".")[0];
       if (!label) return null;
-      if (label === this.hubHost.toLowerCase()) return this.hubHost;
+      if (label === this.hubHost.toLowerCase() && (!policy || policy.allowsHost(this.hubHost))) {
+        return this.hubHost;
+      }
       const node = nodes.find(
         (n) =>
           n.host.toLowerCase() === label ||
@@ -627,13 +666,14 @@ export class BoardHub {
       );
       return node?.host ?? null;
     };
-    const caller = peer && (peer.self ? this.hubHost : (named(peer.name) ?? peer.name));
+    const rawCaller = peer && (peer.self ? this.hubHost : (named(peer.name) ?? peer.name));
+    const caller = policy && rawCaller && !policy.allowsHost(rawCaller) ? null : rawCaller;
 
     const resolvedHost = owner?.host ?? named(input.host) ?? caller ?? input.host;
     const resolvedRepo = normalizeRepo(input.repo) ?? normalizeRepo(owner?.thread.projectTitle);
 
     let inferredThreadId = false;
-    if (!threadId) {
+    if (!threadId && (!policy || !resolvedHost || policy.allowsHost(resolvedHost))) {
       const inferred = this.inferThreadId(
         nodes,
         input.agent?.trim() || null,
@@ -694,7 +734,8 @@ export class BoardHub {
   }
 
   /** Whether agents on this machine are likely to be in T3. */
-  hasT3(host: string): boolean {
+  hasT3(host: string, scope?: ScopeContext): boolean {
+    if (scope && !scope.policy.allowsHost(host)) return false;
     return this.db.getT3Node(host) !== null;
   }
 
@@ -833,10 +874,13 @@ export class BoardHub {
   }
 
   /** Lists recent agent events after `afterSeq` (for SSE `Last-Event-ID` resume). */
-  listAgentEventsSince(agent: string, afterSeq: number): AgentEvent[] {
+  listAgentEventsSince(agent: string, afterSeq: number, scope?: ScopeContext): AgentEvent[] {
     const target = agent.trim().replace(/^@/, "").toLowerCase();
     return this.recentAgentEvents.filter(
-      (ev) => ev.seq > afterSeq && ev.agent.toLowerCase() === target
+      (ev) =>
+        ev.seq > afterSeq &&
+        ev.agent.toLowerCase() === target &&
+        (!scope || scope.policy.allowsPost(ev.post))
     );
   }
 
@@ -1117,7 +1161,26 @@ export class BoardHub {
     this.broadcastStateAndAlerts();
   }
 
-  async runT3Action(req: T3ActionRequest): Promise<{ ok: boolean; output?: unknown; error?: string }> {
+  async runT3Action(
+    req: T3ActionRequest,
+    scope?: ScopeContext
+  ): Promise<{ ok: boolean; status?: number; output?: unknown; error?: string }> {
+    if (scope) {
+      if (!req.host?.trim()) {
+        return {
+          ok: false,
+          status: 403,
+          error: `Scoped listener "${scope.policy.name}" requires an explicit \`host\`.`,
+        };
+      }
+      if (!scope.policy.allowsHost(req.host)) {
+        return {
+          ok: false,
+          status: 403,
+          error: `Host "${req.host}" is outside scope "${scope.policy.name}".`,
+        };
+      }
+    }
     const targetHost = req.host || this.hubHost;
 
     if (targetHost === this.hubHost) {
@@ -1133,9 +1196,10 @@ export class BoardHub {
 
     const node = this.db.getT3Node(targetHost);
     if (!node) {
+      const joinUrl = scope ? scope.boardUrl : this.boardUrl;
       return {
         ok: false,
-        error: `Unknown T3 host "${targetHost}". Run "bodo join ${this.boardUrl}" on that machine.`,
+        error: `Unknown T3 host "${targetHost}". Run "bodo join ${joinUrl}" on that machine.`,
       };
     }
     if (!node.relayUrl) {

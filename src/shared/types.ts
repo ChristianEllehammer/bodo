@@ -82,6 +82,8 @@ export interface Post extends RexContext {
   /** An open question stays off Needs you until then. */
   /** Who closed it: an agent's name, "you", "expired", or "replaced by post_…". Null when unknown. */
   resolvedBy: string | null;
+  /** Optional isolation scope (e.g. "cag") when created via a scoped listener. */
+  scope?: string | null;
   replies: Reply[];
 }
 
@@ -373,6 +375,8 @@ export interface CreatePostInput {
   callbackUrl?: string | null;
   /** Optional Standard Webhooks signing secret (`whsec_...`) for `callbackUrl`. */
   callbackSecret?: string | null;
+  /** Server-stamped isolation scope when created via a scoped listener. */
+  scope?: string | null;
 }
 
 export interface CreateReplyInput {
