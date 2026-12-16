@@ -77,14 +77,14 @@ export function CopyTextButton({
           className={cn(
             "col-start-1 row-start-1 transition-[scale,opacity,filter] duration-(--duration-state) ease-(--easing-state) motion-reduce:blur-none",
             iconSize,
-            copied ? "scale-75 opacity-0 blur-[2px]" : "scale-100 opacity-100 blur-0"
+            copied ? "scale-75 opacity-0 blur-[2px]" : "scale-100 opacity-100 blur-none"
           )}
         />
         <Check
           className={cn(
             "col-start-1 row-start-1 transition-[scale,opacity,filter] duration-(--duration-state) ease-(--easing-state) motion-reduce:blur-none",
             iconSize,
-            copied ? "scale-100 opacity-100 blur-0" : "scale-75 opacity-0 blur-[2px]"
+            copied ? "scale-100 opacity-100 blur-none" : "scale-75 opacity-0 blur-[2px]"
           )}
         />
       </span>
@@ -93,7 +93,7 @@ export function CopyTextButton({
           aria-hidden={copied || undefined}
           className={cn(
             "col-start-1 row-start-1 transition-[opacity,filter] duration-(--duration-state) ease-(--easing-state) motion-reduce:blur-none",
-            copied ? "opacity-0 blur-[2px]" : "opacity-100 blur-0"
+            copied ? "opacity-0 blur-[2px]" : "opacity-100 blur-none"
           )}
         >
           {label}
@@ -102,7 +102,7 @@ export function CopyTextButton({
           aria-hidden={!copied || undefined}
           className={cn(
             "col-start-1 row-start-1 transition-[opacity,filter] duration-(--duration-state) ease-(--easing-state) motion-reduce:blur-none",
-            copied ? "opacity-100 blur-0" : "opacity-0 blur-[2px]"
+            copied ? "opacity-100 blur-none" : "opacity-0 blur-[2px]"
           )}
         >
           {copiedLabel}
