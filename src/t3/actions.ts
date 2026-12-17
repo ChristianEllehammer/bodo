@@ -4,19 +4,39 @@ import type { T3ActionRequest } from "../shared/types";
 import { defaultT3Home } from "./reader";
 
 const STALE_BINARY_RE = /no such file or directory|cannot execute|not found|enoent/i;
+const MIGRATION_MISMATCH_RE = /MigrationError|does not support database migration/i;
+const CLI_LOG_PREFIX_RE = /^\[\d{2}:\d{2}:\d{2}(?:\.\d+)?\]\s+(?:ERROR|WARN|FATAL)(?:\s+\(#\d+\))?:\s*/;
 
-function isMissingBinaryFailure(exit: number | null, message: string): boolean {
+const resolvedBinCache = new Map<string, string>();
+
+function isRetryableBinaryFailure(exit: number | null, message: string): boolean {
   if (exit === 126 || exit === 127) return true;
-  return STALE_BINARY_RE.test(message);
+  return STALE_BINARY_RE.test(message) || MIGRATION_MISMATCH_RE.test(message);
+}
+
+/** Strips noisy Effect/Node timestamps and stack frames before showing CLI errors in the UI. */
+export function formatT3CliError(raw: string): string {
+  const lines = raw.trim().split(/\r?\n/);
+  const kept: string[] = [];
+  for (const line of lines) {
+    if (/^\s+at\s+/.test(line)) break;
+    kept.push(line);
+  }
+  const cleaned = (kept.length > 0 ? kept.join("\n") : raw.trim())
+    .replace(CLI_LOG_PREFIX_RE, "")
+    .trim();
+  return cleaned || raw.trim();
 }
 
 /**
- * Resolves fallback `t3` runtime binaries under `t3Home/runtime/versions/`.
- * Prefers `service-state.json`'s `activeVersion` when present on disk, then
- * falls back to installed versions ordered newest-first.
+ * Resolves fallback `t3` binaries under `t3Home`:
+ * 1. `t3Home/bin/t3` (written by T3 Code Desktop; always tracks the installed `.app` bundle)
+ * 2. `service-state.json`'s `activeVersion` under `t3Home/runtime/versions/`
+ * 3. Remaining installed `t3Home/runtime/versions/*` binaries ordered newest-first.
  */
 export function resolveFallbackT3Binaries(t3Home = defaultT3Home()): string[] {
   const binName = process.platform === "win32" ? "t3.exe" : "t3";
+  const desktopBinNames = process.platform === "win32" ? ["t3.cmd", "t3.exe"] : ["t3"];
   const versionsDir = path.join(t3Home, "runtime", "versions");
   const candidates: string[] = [];
   const seen = new Set<string>();
@@ -34,6 +54,10 @@ export function resolveFallbackT3Binaries(t3Home = defaultT3Home()): string[] {
       // Missing or unreadable
     }
   };
+
+  for (const name of desktopBinNames) {
+    pushIfPresent(path.join(t3Home, "bin", name));
+  }
 
   const stateFile = path.join(t3Home, "runtime", "service-state.json");
   if (existsSync(stateFile)) {
@@ -118,22 +142,47 @@ async function runT3Cli(
   t3Home: string,
   primaryBin = "t3"
 ): Promise<{ ok: boolean; output?: unknown; error?: string }> {
-  const first = await spawnT3(primaryBin, args);
-  if (first.ok) return { ok: true, output: first.output };
+  const cacheKey = `${path.resolve(t3Home)}\0${primaryBin}`;
+  const cached = resolvedBinCache.get(cacheKey);
 
-  if (isMissingBinaryFailure(first.exit, first.error ?? "")) {
-    const fallbacks = resolveFallbackT3Binaries(t3Home);
-    for (const fallbackBin of fallbacks) {
-      if (fallbackBin === primaryBin) continue;
-      const retry = await spawnT3(fallbackBin, args);
-      if (retry.ok) return { ok: true, output: retry.output };
-      if (!isMissingBinaryFailure(retry.exit, retry.error ?? "")) {
-        return { ok: false, error: retry.error };
-      }
-    }
+  const candidates: string[] = [];
+  const seen = new Set<string>();
+  const addCandidate = (bin: string) => {
+    if (!bin || seen.has(bin)) return;
+    seen.add(bin);
+    candidates.push(bin);
+  };
+
+  if (cached) addCandidate(cached);
+  addCandidate(primaryBin);
+  for (const fallbackBin of resolveFallbackT3Binaries(t3Home)) {
+    addCandidate(fallbackBin);
   }
 
-  return { ok: false, error: first.error };
+  let firstError: string | undefined;
+
+  for (const bin of candidates) {
+    const res = await spawnT3(bin, args);
+    if (res.ok) {
+      if (bin !== primaryBin) {
+        resolvedBinCache.set(cacheKey, bin);
+      } else if (cached) {
+        resolvedBinCache.delete(cacheKey);
+      }
+      return { ok: true, output: res.output };
+    }
+
+    const rawError = res.error ?? "t3 CLI failed";
+    if (!isRetryableBinaryFailure(res.exit, rawError)) {
+      return { ok: false, error: formatT3CliError(rawError) };
+    }
+    if (bin === cached) {
+      resolvedBinCache.delete(cacheKey);
+    }
+    if (!firstError) firstError = rawError;
+  }
+
+  return { ok: false, error: formatT3CliError(firstError ?? "t3 CLI failed") };
 }
 
 export async function executeLocalT3Action(
