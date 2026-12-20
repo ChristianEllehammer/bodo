@@ -46,41 +46,24 @@ import {
   useStableOrder,
   useUndoableActions,
 } from "./hooks";
+import { createStateCachePersister, readCachedState } from "./stateCache";
 
 declare const __BODO_BUILD__: string;
 
 const ALL_REPOS = "__all__";
 const NO_ITEMS: NeedsYouItem[] = [];
-const STATE_CACHE_KEY = "bodo:state:v1";
-
-function readCachedState(): BoardState | null {
-  try {
-    const raw = localStorage.getItem(STATE_CACHE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<BoardState>;
-    if (!parsed || !Array.isArray(parsed.needsYou) || !parsed.now || !Array.isArray(parsed.stream)) {
-      return null;
-    }
-    return parsed as BoardState;
-  } catch {
-    return null;
-  }
-}
-
-function writeCachedState(next: BoardState): void {
-  try {
-    localStorage.setItem(STATE_CACHE_KEY, JSON.stringify(next));
-  } catch {
-    // Private browsing or quota full
-  }
-}
 
 
 const rowFor = (motionId: string) =>
   document.querySelector<HTMLElement>(`[data-motion="${CSS.escape(motionId)}"]`);
 
 export function App() {
-  const [state, setState] = useState<BoardState | null>(() => readCachedState());
+  const initialCachedState = useMemo(() => readCachedState(), []);
+  const stateCacheRef = useRef<ReturnType<typeof createStateCachePersister> | null>(null);
+  if (!stateCacheRef.current) {
+    stateCacheRef.current = createStateCachePersister({ initialState: initialCachedState });
+  }
+  const [state, setState] = useState<BoardState | null>(initialCachedState);
   const [connected, setConnected] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
   const [scrolled, setScrolled] = useState(false);
@@ -136,7 +119,7 @@ export function App() {
       if (res.ok) {
         const next = (await res.json()) as BoardState;
         setState(next);
-        writeCachedState(next);
+        stateCacheRef.current?.update(next);
         setLoadFailed(false);
       } else {
         setLoadFailed(true);
@@ -245,7 +228,7 @@ export function App() {
         try {
           const parsed = JSON.parse((ev as MessageEvent).data) as BoardState;
           setState(parsed);
-          writeCachedState(parsed);
+          stateCacheRef.current?.update(parsed);
           setConnected(true);
           setLoadFailed(false);
         } catch {
@@ -278,9 +261,15 @@ export function App() {
     reconnectRef.current = connect;
 
     const onResume = () => {
-      if (document.visibilityState === "hidden") return;
+      if (document.visibilityState === "hidden") {
+        stateCacheRef.current?.flush();
+        return;
+      }
       refresh();
       if (!es || es.readyState === EventSource.CLOSED) connect();
+    };
+    const onPageHide = () => {
+      stateCacheRef.current?.flush({ force: true });
     };
 
     refresh();
@@ -288,12 +277,14 @@ export function App() {
     document.addEventListener("visibilitychange", onResume);
     window.addEventListener("focus", onResume);
     window.addEventListener("online", onResume);
+    window.addEventListener("pagehide", onPageHide);
 
     return () => {
       reconnectRef.current = null;
       document.removeEventListener("visibilitychange", onResume);
       window.removeEventListener("focus", onResume);
       window.removeEventListener("online", onResume);
+      window.removeEventListener("pagehide", onPageHide);
       es?.close();
     };
   }, [fetchState]);
