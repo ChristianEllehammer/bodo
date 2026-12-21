@@ -11,7 +11,7 @@ function Separator({
   return (
     <SeparatorPrimitive
       className={cn(
-        "shrink-0 bg-border data-horizontal:h-(--border-hairline) data-horizontal:w-full data-vertical:w-(--border-hairline) data-vertical:self-stretch",
+        "shrink-0 bg-border data-horizontal:h-px data-horizontal:w-full data-horizontal:origin-top data-horizontal:scale-y-(--hairline-scale) data-vertical:w-px data-vertical:self-stretch data-vertical:origin-left data-vertical:scale-x-(--hairline-scale)",
         className
       )}
       {...props}

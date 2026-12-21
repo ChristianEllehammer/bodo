@@ -631,11 +631,20 @@ export function App() {
   // Celebratory "All clear" micro-moment when the last Needs You card clears
   const [justCleared, setJustCleared] = useState(false);
   const prevNeedsCountRef = useRef<number | null>(null);
+  const prevViewRef = useRef<string | null>(null);
   const visibleNeedsCount = filtered?.needsYou.length ?? 0;
+  // Picking a project or typing a filter hides cards without answering them
+  const view = `${activeRepo ?? ""}\n${searchQuery.trim()}`;
   useEffect(() => {
     if (!filtered) return;
     const prev = prevNeedsCountRef.current;
+    const viewChanged = prevViewRef.current !== null && prevViewRef.current !== view;
     prevNeedsCountRef.current = visibleNeedsCount;
+    prevViewRef.current = view;
+    if (viewChanged) {
+      setJustCleared(false);
+      return;
+    }
     if (prev !== null && prev > 0 && visibleNeedsCount === 0) {
       setJustCleared(true);
       haptic("light");
@@ -647,7 +656,7 @@ export function App() {
       };
     }
     if (visibleNeedsCount > 0) setJustCleared(false);
-  }, [filtered, visibleNeedsCount]);
+  }, [filtered, visibleNeedsCount, view]);
 
   // What counts as news, and the notification each would show. An entry's key
   // changes when the same row has something new to say (it failed, or restarted).
@@ -812,12 +821,12 @@ export function App() {
                 label={connected ? "Connected" : "Reconnecting"}
                 className="-ml-0.5"
               />
-              <h1 className="inline-grid items-center justify-items-start overflow-hidden text-[15px] font-semibold leading-tight text-foreground">
+              <span className="inline-grid items-center justify-items-start overflow-hidden text-[15px] font-semibold leading-tight text-foreground">
                 <span className="bodo-wordmark-en">Bodo</span>
                 <span aria-hidden="true" className="bodo-wordmark-ja select-none">
                   ボード
                 </span>
-              </h1>
+              </span>
             </button>
             {!connected && state && (
               <span className="ml-1 flex min-w-0 items-center gap-1 truncate text-[13px] text-muted-foreground" role="status">
@@ -1037,7 +1046,7 @@ export function App() {
                     </svg>
                   </span>
                 )}
-                <p className="text-[24px] leading-tight font-semibold tracking-[-0.025em] text-balance text-foreground tabular-nums sm:text-[26px]">
+                <h1 className="text-[24px] leading-tight font-semibold tracking-[-0.025em] text-balance text-foreground tabular-nums sm:text-[26px]">
                   {filtered.needsYou.length > 0
                     ? `${formatCount(filtered.needsYou.length)} waiting on you`
                     : justCleared
@@ -1047,7 +1056,7 @@ export function App() {
                         : filtered.todos.length > 0
                           ? `${formatCount(filtered.todos.length)} ${filtered.todos.length === 1 ? "task for you" : "tasks for you"}`
                           : "Nothing needs you"}
-                </p>
+                </h1>
               </div>
 
               <p className="mt-1 text-[15px] text-muted-foreground tabular-nums">

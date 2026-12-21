@@ -23,7 +23,7 @@ export function RowDivider({ inset }: { inset?: boolean }) {
   return (
     <div
       aria-hidden="true"
-      className={cn("pointer-events-none mr-3 h-(--border-hairline) bg-border", inset ? "ml-10" : "ml-3")}
+      className={cn("pointer-events-none mr-3 h-px origin-top scale-y-(--hairline-scale) bg-border", inset ? "ml-10" : "ml-3")}
     />
   );
 }
