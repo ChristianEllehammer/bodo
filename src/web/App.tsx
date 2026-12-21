@@ -1064,7 +1064,7 @@ export function App() {
                     {", "}
                     <button
                       type="button"
-                      onClick={() => jumpToSection("in-progress")}
+                      onClick={() => jumpToSection("failed")}
                       className={cn(jumpClass, "text-destructive hover:text-destructive")}
                     >
                       {formatCount(filtered.failed)} failed
