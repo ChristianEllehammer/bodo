@@ -30,6 +30,12 @@ it would take over the everyday Bodo's background service.
 
 To hold one improvement back, merge the other branches into `uat` one by one instead of all of `dev`.
 
+## Show before and after
+
+Every visible change needs a before image, an after image and one image with both. Bug fixes also need
+videos of the bug and of the fix. Use the same steps and demo data for both sides, and record headless.
+Store them on the `evidence` branch under `pr-<number>/` and show them in the pull request.
+
 ## Take in brijr's changes
 
 `git fetch upstream`, fast-forward `main`, then merge `main` into `dev` and move it along as above.
