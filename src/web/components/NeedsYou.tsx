@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from "react";
 import { ArrowUpRight, Check, ChevronDown, ChevronUp, Clock, CornerDownRight, Ellipsis } from "lucide-react";
 import { cn } from "cn";
-import { RexTarget } from "./RexTarget";
+import { toast } from "@ui-sdk/react/toast";
+import { rexJumpCommand } from "../../shared/rex";
 import type { NeedsYouItem } from "../../shared/types";
 import { deferToTodo, dismissItem, errorText, replyToPost, resolvePost, t3Action } from "../api";
 import { haptic } from "../haptics";
@@ -14,7 +15,7 @@ import {
   t3LinkProps,
   type ThreadMessage,
 } from "../utils";
-import { ClampedMarkdown, CopyTextButton, Markdown } from "./Markdown";
+import { ClampedMarkdown, CopyTextButton, Markdown, copyToClipboard } from "./Markdown";
 import { Gallery } from "./Gallery";
 import { useAnimateLayout } from "./BoardMotion";
 import { ReplyForm } from "./ReplyForm";
@@ -46,6 +47,10 @@ const PEEK = 10;
 
 function truncate(text: string, max: number): string {
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
+async function copy(text: string, done: string) {
+  toast((await copyToClipboard(text)) ? done : "Could not copy");
 }
 
 export function NeedsYou({ items, multiHost, onRefresh, defer }: NeedsYouProps) {
@@ -178,6 +183,8 @@ export function NeedsYou({ items, multiHost, onRefresh, defer }: NeedsYouProps) 
     const multiAnswer = choices.filter((c) => chosen.includes(c)).join(", ");
 
     const canDefer = item.kind === "post";
+    const rexBlock = item.kind === "post" ? item.rexBlock : null;
+    const rexJump = item.kind === "post" && rexBlock ? rexJumpCommand(item) : null;
     const openT3Url = isT3Approval ? null : item.t3Url;
     const dismiss =
       item.kind === "post"
@@ -203,9 +210,9 @@ export function NeedsYou({ items, multiHost, onRefresh, defer }: NeedsYouProps) 
             <span className={cn("mr-2 font-semibold", isBlocked ? "text-destructive" : "text-warning")}>
               {isBlocked ? "Blocked" : isT3Approval ? "Approval" : "Question"}
             </span>
-            {[item.repo, item.actor, multiHost && item.host, ago(item.createdAt)].filter(Boolean).join(", ")}
+            {[item.repo, item.actor, multiHost && item.host, ago(item.createdAt), item.kind === "post" && rexBlock && !item.rexConnected && "watcher offline"].filter(Boolean).join(", ")}
           </span>
-          {(canPeekThread || openT3Url || dismiss) && (
+          {(canPeekThread || openT3Url || rexBlock || dismiss) && (
             <DropdownMenu>
               <DropdownMenuTrigger
                 render={
@@ -228,6 +235,16 @@ export function NeedsYou({ items, multiHost, onRefresh, defer }: NeedsYouProps) 
                 )}
                 {openT3Url && (
                   <DropdownMenuItem render={<a {...t3LinkProps(openT3Url)} />}>Open T3</DropdownMenuItem>
+                )}
+                {rexJump && (
+                  <DropdownMenuItem onClick={() => void copy(rexJump, "Jump command copied")}>
+                    Copy Rex jump command
+                  </DropdownMenuItem>
+                )}
+                {rexBlock && (
+                  <DropdownMenuItem onClick={() => void copy(rexBlock, "Block ID copied")}>
+                    Copy Rex block ID
+                  </DropdownMenuItem>
                 )}
                 {item.kind === "post" && (
                   <DropdownMenuItem
@@ -256,7 +273,6 @@ export function NeedsYou({ items, multiHost, onRefresh, defer }: NeedsYouProps) 
           )}
         </div>
 
-        {item.kind === "post" && <RexTarget target={item} />}
         {showTitle && (
           <p className="text-[17px] leading-snug font-semibold text-foreground text-balance">
             {item.title}

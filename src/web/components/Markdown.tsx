@@ -5,7 +5,7 @@ import { t3LinkProps } from "../utils";
 import { useAnimateLayout } from "./BoardMotion";
 import { Button } from "./ui/button";
 
-async function copyToClipboard(text: string): Promise<boolean> {
+export async function copyToClipboard(text: string): Promise<boolean> {
   if (navigator.clipboard?.writeText) {
     try {
       await navigator.clipboard.writeText(text);
