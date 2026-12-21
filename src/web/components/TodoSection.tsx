@@ -8,7 +8,7 @@ import { linkLabel, t3LinkProps, timeAgo } from "../utils";
 import { useAnimateLayout } from "./BoardMotion";
 import { Gallery } from "./Gallery";
 import { AgentIcon, Meta, ProjectIcon, withIcon } from "./Icons";
-import { ClampedMarkdown, Markdown, plainText } from "./Markdown";
+import { CopyTextButton, Markdown, plainText } from "./Markdown";
 import { RowAside, RowDivider, RowUnder, listClass, rowClass } from "./Row";
 import { SwipeCard } from "./SwipeCard";
 import { Button } from "./ui/button";
@@ -53,14 +53,9 @@ export function TodoSection({
       {todos.map((p, idx) => {
         const isExpanded = expandedId === p.id;
         const fromAgent = p.agent.toLowerCase() !== "you";
-        const hasBody =
-          Boolean(p.details) ||
-          p.images.length > 0 ||
-          Boolean(p.actionUrl) ||
-          Boolean(p.rexBlock) ||
-          Boolean(p.t3Url) ||
-          p.message.length > 90 ||
-          p.message.includes("\n");
+        // Open, the title shows the first line and the body only what follows it
+        const [firstLine, ...moreLines] = p.message.split("\n");
+        const rest = moreLines.join("\n").trim();
         const meta: Array<React.ReactNode | null | undefined | false> = [
           !repoFilter && p.repo && withIcon(<ProjectIcon name={p.repo} />, p.repo),
           fromAgent &&
@@ -110,7 +105,7 @@ export function TodoSection({
                   className={cn("block", isExpanded ? "wrap-anywhere" : "truncate")}
                   title={isExpanded ? undefined : plainText(p.message)}
                 >
-                  {plainText(p.message)}
+                  {isExpanded ? plainText(firstLine) : plainText(p.message)}
                 </span>
               </CollapsibleTrigger>
 
@@ -133,20 +128,15 @@ export function TodoSection({
             {isExpanded && (
               <CollapsiblePanel>
                 <div className="flex flex-col gap-3 pt-1 pr-3 pb-3 pl-10">
-                  {hasBody &&
-                    (p.details ? (
-                      <ClampedMarkdown
-                        text={p.message}
-                        details={p.details}
-                        open
-                        className="text-[15px] leading-normal text-foreground text-pretty"
-                      />
-                    ) : (
-                      <Markdown
-                        text={p.message}
-                        className="text-[15px] leading-normal text-foreground text-pretty"
-                      />
-                    ))}
+                  {rest && (
+                    <Markdown text={rest} className="text-[15px] leading-normal text-foreground text-pretty" />
+                  )}
+                  {p.details && (
+                    <div>
+                      <Markdown text={p.details} className="text-[14px] leading-normal text-muted-foreground" />
+                      <CopyTextButton text={p.details} label="Copy details" className="mt-0.5 -ml-2" />
+                    </div>
+                  )}
 
                   {p.images.length > 0 && (
                     <Gallery images={p.images} bleed="-mr-3 pr-3 scroll-px-3" />

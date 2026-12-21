@@ -90,7 +90,8 @@
     0 6px 14px -4px rgb(0 0 0 / 0.06);
   --elevation-popup: 0 0 0 1px rgb(0 0 0 / 0.06), 0 1px 3px rgb(0 0 0 / 0.06), 0 8px 20px -6px rgb(0 0 0 / 0.12);
   --elevation-overlay: 0 0 0 1px rgb(0 0 0 / 0.06), 0 2px 6px rgb(0 0 0 / 0.06), 0 24px 48px -12px rgb(0 0 0 / 0.2);
-  --border-hairline: 1px;
+  /* Draw hairlines as 1px scaled down: Chrome drops a 0.5px-tall box at some offsets */
+  --hairline-scale: 1;
   --scrollbar-thumb: rgb(0 0 0 / 0.18);
 
   /* Ours: the kit's status colors are for text, too dark to tint a whole card */
@@ -101,7 +102,7 @@
 
 @media (min-resolution: 2dppx) {
   :root {
-    --border-hairline: 0.5px;
+    --hairline-scale: 0.5;
   }
 }
 
