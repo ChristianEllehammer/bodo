@@ -119,24 +119,13 @@ export function AgentIcon({ agent, provider, className }: { agent: string; provi
   );
 }
 
-/**
- * A meta line: parts separated by dots, where a part may carry an icon. Sits in a flex row. When the
- * line is full, the parts after the first two give way first, so where and who stay readable.
- */
-export function Meta({ parts, lead }: { parts: Array<React.ReactNode | null | undefined | false>; lead?: boolean }) {
-  const shown = parts.filter((p) => p !== null && p !== undefined && p !== false && p !== "");
+/** What an open row says about itself: each part may carry an icon, with space between them. */
+export function Meta({ parts }: { parts: Array<React.ReactNode | null | undefined | false> }) {
   return (
     <>
-      {shown.map((p, i) => (
-        // The dot goes with its part, so a part squeezed out takes its dot along
-        <span
-          key={i}
-          className="flex min-w-0 items-center overflow-hidden"
-          // The project's name is short and says the most, so it gives way least
-          style={{ flexShrink: i === 0 ? 0 : i === 1 ? 1 : 100 * i }}
-        >
-          {(i > 0 || lead) && <span className="shrink-0 whitespace-pre"> · </span>}
-          {typeof p === "string" ? <span className="min-w-0 truncate">{p}</span> : p}
+      {parts.filter(Boolean).map((p, i) => (
+        <span key={i} className="max-w-full min-w-0 wrap-anywhere">
+          {p}
         </span>
       ))}
     </>

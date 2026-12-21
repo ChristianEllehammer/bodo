@@ -96,6 +96,7 @@
   /* Ours: the kit's status colors are for text, too dark to tint a whole card */
   --warning-surface: oklch(0.98 0.018 85);
   --destructive-surface: oklch(0.976 0.014 25);
+  --row-hover: oklch(0.955 0 0);
 }
 
 @media (min-resolution: 2dppx) {
@@ -146,6 +147,7 @@
 
   --warning-surface: oklch(0.2 0.025 75);
   --destructive-surface: oklch(0.2 0.03 25);
+  --row-hover: oklch(0.165 0 0);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -367,51 +369,7 @@
     .bodo-header-backdrop {
       display: none;
     }
-
-    .bodo-ambient {
-      top: calc(3.25rem + var(--bodo-header-inset));
-      -webkit-mask-image: linear-gradient(to bottom, transparent, #000 32%);
-      mask-image: linear-gradient(to bottom, transparent, #000 32%);
-    }
   }
-}
-
-/* Flighty-inspired ambient state wash behind the top status bar */
-.bodo-ambient {
-  position: fixed;
-  inset: 0 0 auto 0;
-  height: 240px;
-  pointer-events: none;
-  z-index: 0;
-  opacity: 0;
-  transition: opacity 280ms var(--easing-state);
-}
-
-.bodo-ambient[data-mood="attention"] {
-  opacity: 1;
-  background: radial-gradient(85% 95% at 50% -15%, oklch(0.78 0.15 78 / 0.14), transparent 72%);
-}
-
-.dark .bodo-ambient[data-mood="attention"] {
-  background: radial-gradient(85% 95% at 50% -15%, oklch(0.78 0.15 78 / 0.13), transparent 72%);
-}
-
-.bodo-ambient[data-mood="danger"] {
-  opacity: 1;
-  background: radial-gradient(85% 95% at 50% -15%, oklch(0.62 0.2 25 / 0.11), transparent 72%);
-}
-
-.dark .bodo-ambient[data-mood="danger"] {
-  background: radial-gradient(85% 95% at 50% -15%, oklch(0.68 0.19 25 / 0.14), transparent 72%);
-}
-
-.bodo-ambient[data-mood="live"] {
-  opacity: 1;
-  background: radial-gradient(85% 95% at 50% -15%, oklch(0.62 0.15 152 / 0.09), transparent 72%);
-}
-
-.dark .bodo-ambient[data-mood="live"] {
-  background: radial-gradient(85% 95% at 50% -15%, oklch(0.72 0.16 155 / 0.11), transparent 72%);
 }
 
 /* Calm radar pulse for live running agents */

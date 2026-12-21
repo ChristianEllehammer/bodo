@@ -2,15 +2,10 @@ import React, { useState } from "react";
 import {
   ArrowUpRight,
   Check,
-  ChevronRight,
-  Clock,
   CornerDownRight,
   MessageCircleQuestion,
   MessageSquare,
-  Minus,
   Play,
-  Replace,
-  TriangleAlert,
 } from "lucide-react";
 import { cn } from "cn";
 import { RexTarget } from "./RexTarget";
@@ -24,6 +19,7 @@ import { AgentIcon, Meta, ProjectIcon, withIcon } from "./Icons";
 import { ClampedMarkdown, Markdown } from "./Markdown";
 import { Gallery } from "./Gallery";
 import { ReplyForm } from "./ReplyForm";
+import { RowAside, RowDivider, RowUnder, listClass, rowClass, type RowStatus } from "./Row";
 import { Button } from "./ui/button";
 // The bare panel opens at full size; BoardMotion animates what that moves
 import { CollapsiblePanel } from "@ui-sdk/react/collapsible";
@@ -41,7 +37,9 @@ interface StreamSectionProps {
   onRefresh: () => void;
 }
 
-const PAGE = 10;
+/** Shown before the full list is asked for. */
+const RECENT = 5;
+const PAGE = 20;
 
 /** Long enough for a working agent to check in. After a day, sending it on would only confuse. */
 function notPickedUp(p: Post): boolean {
@@ -50,39 +48,24 @@ function notPickedUp(p: Post): boolean {
   return (minutes >= 15 || p.deliveryFailed === true) && minutes < 24 * 60;
 }
 
-function postState(p: Post) {
-  if (p.state === "done") return { Icon: Check, label: "Done", color: "text-success" };
-  if (p.state === "todo" && p.resolvedAt) {
-    return { Icon: Check, label: "Task done", color: "text-success" };
-  }
-  if (p.state === "working") {
-    return { Icon: Minus, label: "Progress", color: "text-muted-foreground/65", say: true };
-  }
-  if (p.state === "note") {
-    return { Icon: MessageSquare, label: "Note", color: "text-muted-foreground", say: true };
-  }
+/** What a post is, in a word. Only a word with color shows before the row is opened. */
+function postState(p: Post): RowStatus {
+  const plain = (label: string): RowStatus => ({ label, tone: "neutral" });
+  if (p.state === "done") return plain("Done");
+  if (p.state === "todo" && p.resolvedAt) return plain("Task done");
+  if (p.state === "working") return plain("Progress");
+  if (p.state === "note") return plain("Note");
   if (p.resolvedAt && p.replies.length === 0) {
-    if (p.resolvedBy === "expired") return { Icon: Clock, label: "Expired", color: "text-muted-foreground", say: true };
-    if (p.resolvedBy?.startsWith("replaced by ")) {
-      return { Icon: Replace, label: "Replaced", color: "text-muted-foreground", say: true };
-    }
+    if (p.resolvedBy === "expired") return plain("Expired");
+    if (p.resolvedBy?.startsWith("replaced by ")) return plain("Replaced");
   }
   if (p.resolvedAt) {
-    if (notPickedUp(p)) {
-      return { Icon: TriangleAlert, label: "Not delivered", color: "text-warning", say: true };
-    }
-    const arrived = p.pickup === "picked-up" || Boolean(p.pickup && p.nudgedAt);
-    const label = p.replies.length > 0 ? "Answered" : "Dismissed";
-    return {
-      Icon: Check,
-      label,
-      color: arrived || p.replies.length === 0 ? "text-muted-foreground" : "text-warning",
-      say: true,
-    };
+    if (notPickedUp(p)) return { label: "Not delivered", tone: "warn" };
+    return plain(p.replies.length > 0 ? "Answered" : "Dismissed");
   }
   return p.state === "blocked"
-    ? { Icon: TriangleAlert, label: "Blocked", color: "text-destructive", say: true }
-    : { Icon: TriangleAlert, label: "Needs you", color: "text-warning", say: true };
+    ? { label: "Blocked", tone: "danger" }
+    : { label: "Needs you", tone: "warn" };
 }
 
 export function StreamSection({
@@ -97,6 +80,7 @@ export function StreamSection({
 }: StreamSectionProps) {
   const animateLayout = useAnimateLayout();
   const [openId, setOpenId] = useState<string | null>(null);
+  const [showAll, setShowAll] = useState(false);
   const [visible, setVisible] = useState(PAGE);
   const [drafts, setDraft] = useDrafts("bodo:drafts:stream");
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -148,8 +132,12 @@ export function StreamSection({
       : []),
   ];
   const activeFilter = filterOptions.some((o) => o.id === filter) ? filter : "all";
+  // A search looks through everything
+  const full = showAll || Boolean(searchQuery?.trim());
   const rows =
-    activeFilter === "done"
+    !full
+      ? grouped.rows
+      : activeFilter === "done"
       ? doneRows
       : activeFilter === "answered"
         ? answeredRows
@@ -163,8 +151,9 @@ export function StreamSection({
   const newCount = rows.filter(isNewPost).length;
 
   const days: Array<{ label: string; posts: Post[] }> = [];
-  for (const p of rows.slice(0, visible)) {
-    const label = dayLabel(p.createdAt);
+  for (const p of rows.slice(0, full ? visible : RECENT)) {
+    // Five rows need no headings; their ages say enough
+    const label = full ? dayLabel(p.createdAt) : "";
     const last = days.at(-1);
     if (last?.label === label) last.posts.push(p);
     else days.push({ label, posts: [p] });
@@ -202,13 +191,15 @@ export function StreamSection({
     }
   }
 
-  function renderPost(p: Post, grouped = false, highlightNew = false) {
-    const { Icon, label, color, say } = postState(p);
+  function renderPost(p: Post, highlightNew = false) {
+    const state = postState(p);
+    const { label } = state;
+    const shownState = state.tone === "neutral" ? null : state;
+    const project = repoFilter ? null : p.repo;
     const open = openId === p.id;
     const isNew = highlightNew && isNewPost(p);
     const parts = open ? partsBy.get(p.id) : undefined;
     const earlier = earlierBy.get(p.id) ?? [];
-    const asked = (partsBy.get(p.id) ?? []).filter((s) => s.state === "needs-you" || s.state === "blocked").length;
     const toggle = (next: boolean) => animateLayout(() => setOpenId(next ? p.id : null));
     const when = new Date(p.createdAt).toLocaleString([], {
       month: "short",
@@ -217,17 +208,14 @@ export function StreamSection({
       minute: "2-digit",
     });
     const meta = [
-      !repoFilter && p.repo && withIcon(<ProjectIcon name={p.repo} />, p.repo),
+      project && withIcon(<ProjectIcon name={project} />, project),
       withIcon(<AgentIcon agent={p.agent} provider={p.provider} />, p.agent),
-      !open && p.rexBlock && "Rex",
       p.to && `for ${p.to}`,
-      !open && earlier.length > 0 && `${earlier.length + 1} updates`,
-      !open && p.replies.length > 0 && `${p.replies.length} ${p.replies.length === 1 ? "reply" : "replies"}`,
-      !open && asked > 0 && `${asked} ${asked === 1 ? "question" : "questions"}`,
-      !open && p.images.length > 0 && `${p.images.length} ${p.images.length === 1 ? "image" : "images"}`,
-      p.topic && open && p.topic,
-      ...(open ? [p.branch, p.host, when] : []),
-      open && p.touches.length > 0 && `changing ${p.touches.join(", ")}`,
+      p.topic,
+      p.branch,
+      p.host,
+      when,
+      p.touches.length > 0 && `changing ${p.touches.join(", ")}`,
     ];
 
     return (
@@ -238,22 +226,16 @@ export function StreamSection({
         tabIndex={-1}
         open={open}
         onOpenChange={toggle}
-        className={cn(
-          "scroll-my-4 bg-card transition-[background-color,box-shadow] duration-(--duration-state) ease-(--easing-state) outline-none focus-visible:ring-2 focus-visible:ring-ring",
-          grouped
-            ? "data-closed:hover:bg-muted/50 data-closed:active:bg-muted/75"
-            : "mb-1.5 rounded-2xl shadow-(--elevation-card) data-closed:hover:bg-muted/60 data-closed:hover:shadow-(--elevation-card-hover) data-closed:active:bg-muted/75"
-        )}
+        className={rowClass}
       >
-        <div className={cn("relative grid grid-cols-[1rem_minmax(0,1fr)_auto] gap-x-3 px-3 py-2.5", !grouped && "rounded-2xl")}>
+        <div className="relative grid grid-cols-[minmax(0,1fr)_auto] gap-x-4 px-3 py-2.5">
           {/* Covers the row; links, and text once it is open, sit above it */}
           <CollapsibleTrigger
             data-toggle=""
-            className={cn("absolute inset-0 outline-none focus-visible:ring-3 focus-visible:ring-ring/50", !grouped && "rounded-2xl")}
+            className="absolute inset-0 rounded-lg outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
           >
             <span className="sr-only">{`${label}: ${p.agent}${p.repo ? `, ${p.repo}` : ""}`}</span>
           </CollapsibleTrigger>
-          <Icon aria-hidden="true" className={cn("mt-[3px] size-4 justify-self-center", color)} />
           <div
             className={cn(
               "min-w-0",
@@ -332,81 +314,49 @@ export function StreamSection({
               );
             })}
           </div>
-          <span className="pointer-events-none relative flex select-none items-center gap-1.5 self-start font-mono text-[12px] leading-[22px] text-muted-foreground tabular-nums">
-            {isNew && (
-              <span
-                aria-label="New"
-                title="New since last visit"
-                className="size-1.5 shrink-0 rounded-full bg-info"
-              />
-            )}
-            {/* Wide enough for any age, so the message never rewraps as it ticks */}
-            <span className={cn("min-w-7 text-right", isNew && "text-foreground/80")}>
-              {timeAgo(p.createdAt)}
-            </span>
-            <ChevronRight
-              aria-hidden="true"
-              className={cn(
-                "size-4 shrink-0 transition-transform duration-(--duration-state)",
-                open && "rotate-90"
-              )}
+          <div className="pointer-events-none relative">
+            <RowAside
+              status={shownState}
+              project={open ? null : project}
+              time={timeAgo(p.createdAt)}
+              isNew={isNew}
             />
-          </span>
-          <div className="pointer-events-none relative col-span-2 col-start-2 mt-0.5 flex min-w-0 items-center justify-between gap-3 text-[13px] leading-5 text-muted-foreground">
-            {open ? (
-              <span className="min-w-0 wrap-anywhere">
-                <span className={cn(say && "font-medium", say && color)}>{label}</span>
-                {" · "}
-                {meta.filter(Boolean).map((m, i) => (
-                  <React.Fragment key={i}>
-                    {i > 0 && " · "}
-                    {m}
-                  </React.Fragment>
-                ))}
-              </span>
-            ) : (
-              <span className="flex min-w-0 items-center">
-                {say && <span className={cn("shrink-0 font-medium", color)}>{label}</span>}
-                <Meta lead={say} parts={meta} />
-              </span>
-            )}
-            {p.canNudge && notPickedUp(p) ? (
-              <Button
-                variant="outline"
-                size="xs"
-                className="pointer-events-auto -my-0.5 shrink-0 text-foreground"
-                disabled={nudgingId === p.id}
-                onClick={() => void sendNudge(p.id)}
-              >
-                Nudge
-                <span className="sr-only"> {p.agent}</span>
-              </Button>
-            ) : !open && p.actionUrl ? (
-              <a
-                href={p.actionUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="pointer-events-auto relative -my-0.5 -mr-1 inline-flex shrink-0 items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[12px] font-medium text-foreground/80 transition-[scale,color,background-color] duration-(--duration-state) ease-(--easing-state) outline-none hover:bg-muted hover:text-foreground active:scale-[0.97] focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:after:absolute pointer-coarse:after:-inset-2"
-              >
-                <span className="max-w-36 truncate">{linkLabel(p.actionUrl)}</span>
-                <ArrowUpRight aria-hidden="true" className="size-3 shrink-0" />
-              </a>
-            ) : null}
           </div>
+          {open ? (
+            <div className="pointer-events-none relative col-span-2 mt-1 flex min-w-0 flex-wrap items-center gap-x-3 text-[13px] leading-5 text-muted-foreground">
+              <Meta parts={[label, ...meta]} />
+            </div>
+          ) : (
+            <div className="pointer-events-none relative">
+              <RowUnder status={shownState} project={project} />
+            </div>
+          )}
+          {p.canNudge && notPickedUp(p) && (
+            <Button
+              variant="outline"
+              size="xs"
+              className="relative col-start-1 mt-1.5 justify-self-start"
+              disabled={nudgingId === p.id}
+              onClick={() => void sendNudge(p.id)}
+            >
+              Nudge
+              <span className="sr-only"> {p.agent}</span>
+            </Button>
+          )}
           {errors[`nudge:${p.id}`] && (
-            <p role="alert" className="relative col-span-2 col-start-2 text-[13px] text-destructive">
+            <p role="alert" className="relative col-span-2 text-[13px] text-destructive">
               {errors[`nudge:${p.id}`]}
             </p>
           )}
         </div>
         {open && (
           <CollapsiblePanel>
-            <div className="pt-1 pr-3 pb-3 pl-10">
+            <div className="px-3 pt-1 pb-3">
               {p.rexBlock && <div className="mb-2"><RexTarget target={p} /></div>}
               <ReplyForm
                 label={`Reply to ${p.agent}`}
                 placeholder={`Reply to ${p.agent}…`}
-                className="bg-background/70 focus-within:bg-card dark:bg-background/55 dark:focus-within:bg-background/75"
+                className="bg-card"
                 value={drafts[p.id] || ""}
                 onChange={(v) => setDraft(p.id, v)}
                 onSend={() => void sendReply(p)}
@@ -436,25 +386,20 @@ export function StreamSection({
         <>
           {stuck.length > 0 && (
             <div className="mb-8">
-              <h2 data-motion="h:not-picked-up" className="mb-2 text-[13px] font-medium text-muted-foreground">
+              <h2 data-motion="h:not-picked-up" className="mb-0.5 text-[13px] font-medium text-muted-foreground">
                 Answers not delivered
               </h2>
-              <div className="overflow-hidden rounded-2xl bg-card shadow-(--elevation-card)">
+              <div className={listClass}>
                 {stuck.map((p, idx) => (
                   <React.Fragment key={p.id}>
-                    {idx > 0 && (
-                      <div
-                        aria-hidden="true"
-                        className="pointer-events-none ml-10 h-(--border-hairline) bg-border/75"
-                      />
-                    )}
-                    {renderPost(p, true)}
+                    {idx > 0 && <RowDivider />}
+                    {renderPost(p)}
                   </React.Fragment>
                 ))}
               </div>
             </div>
           )}
-          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+          <div className="mb-0.5 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <h2
                 id="updates"
@@ -474,7 +419,7 @@ export function StreamSection({
                 </Button>
               )}
             </div>
-            {filterOptions.length > 1 && (
+            {full && filterOptions.length > 1 && (
               <div
                 role="tablist"
                 aria-label="Filter activity"
@@ -508,38 +453,50 @@ export function StreamSection({
           {days.map((day, i) => (
             <div key={day.label} className={cn(i > 0 && "mt-4")}>
               {/* Today goes without saying */}
-              {!(i === 0 && day.label === "Today") && (
+              {day.label && !(i === 0 && day.label === "Today") && (
                 <h3
                   data-motion={`d:${day.label}`}
-                  className="mb-1.5 text-[12px] font-medium text-muted-foreground/80"
+                  className="mb-0.5 text-[12px] font-medium text-muted-foreground/80"
                 >
                   {day.label}
                 </h3>
               )}
-              <div className="overflow-hidden rounded-2xl bg-card shadow-(--elevation-card)">
+              <div className={listClass}>
                 {day.posts.map((p, idx) => (
                   <React.Fragment key={p.id}>
-                    {idx > 0 && (
-                      <div
-                        aria-hidden="true"
-                        className="pointer-events-none ml-10 h-(--border-hairline) bg-border/75"
-                      />
-                    )}
-                    {renderPost(p, true, true)}
+                    {idx > 0 && <RowDivider />}
+                    {renderPost(p, true)}
                   </React.Fragment>
                 ))}
               </div>
             </div>
           ))}
-          {rows.length > visible && (
+          {full && rows.length > visible && (
             <Button
               variant="ghost"
               size="sm"
               data-motion="more-updates"
-              className="mt-1.5 -ml-2.5 flex text-muted-foreground"
-              onClick={() => animateLayout(() => setVisible((v) => v + 20))}
+              className="mt-1 -ml-2.5 flex text-muted-foreground"
+              onClick={() => animateLayout(() => setVisible((v) => v + PAGE))}
             >
               Show older
+            </Button>
+          )}
+          {(full ? showAll : rows.length > RECENT) && (
+            <Button
+              variant="ghost"
+              size="sm"
+              data-motion="all-updates"
+              className="mt-1 -ml-2.5 flex text-muted-foreground"
+              onClick={() =>
+                animateLayout(() => {
+                  setShowAll(!showAll);
+                  setVisible(PAGE);
+                  setFilter("all");
+                })
+              }
+            >
+              {showAll ? "Show fewer" : "Show all activity"}
             </Button>
           )}
         </>

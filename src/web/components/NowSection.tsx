@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { ArrowUpRight, ChevronRight } from "lucide-react";
+import { ArrowUpRight } from "lucide-react";
 import { cn } from "cn";
 import { RexTarget } from "./RexTarget";
 import type { AgentPresence, T3Thread } from "../../shared/types";
@@ -18,7 +18,7 @@ import { useAnimateLayout } from "./BoardMotion";
 import { AgentIcon, Meta, ProjectIcon, withIcon } from "./Icons";
 import { Markdown, plainText } from "./Markdown";
 import { ReplyForm } from "./ReplyForm";
-import { StatusDot, type StatusTone } from "./StatusDot";
+import { RowAside, RowDivider, RowUnder, listClass, rowClass, type RowStatus } from "./Row";
 import { Button } from "./ui/button";
 // The bare panel opens at full size; BoardMotion animates what that moves
 import { CollapsiblePanel } from "@ui-sdk/react/collapsible";
@@ -60,11 +60,12 @@ const looksLikePrompt = (text: string) =>
   /strictly read-only/i.test(text);
 const sideBranch = (b: string | null) => (b && b !== "main" && b !== "master" ? b : null);
 
-function threadStatus(t: T3Thread): { tone: StatusTone; label: string } {
+/** Running goes without saying in a list of active agents. */
+function threadStatus(t: T3Thread): RowStatus | null {
   if (t.runStatus === "waiting" || t.pendingRequests.length > 0) {
     return { tone: "warn", label: "Waiting" };
   }
-  if (isActiveT3Status(t.runStatus)) return { tone: "live", label: "Running" };
+  if (isActiveT3Status(t.runStatus)) return null;
   if (isFailedT3Status(t.runStatus)) return { tone: "danger", label: "Failed" };
   return { tone: "neutral", label: t.runStatus === "completed" ? "Finished" : t.runStatus === "idle" ? "Idle" : `${t.runStatus[0]!.toUpperCase()}${t.runStatus.slice(1)}` };
 }
@@ -161,8 +162,8 @@ export function NowSection({
   function renderRow({
     key,
     motionId,
-    tone,
     status,
+    project,
     title,
     meta,
     detail,
@@ -173,8 +174,8 @@ export function NowSection({
   }: {
     key: string;
     motionId: string;
-    tone: StatusTone;
-    status: string;
+    status: RowStatus | null;
+    project: string | null;
     title: string;
     meta: Array<React.ReactNode | null | undefined | false>;
     detail?: string | null;
@@ -196,14 +197,13 @@ export function NowSection({
           animateLayout(() => setExpandedId(next ? key : null));
           if (next) onOpen?.();
         }}
-        className="relative scroll-my-4 bg-card transition-colors duration-(--duration-state) ease-(--easing-state) outline-none focus-visible:ring-2 focus-visible:ring-ring data-closed:hover:bg-muted/50 data-closed:active:bg-muted/75"
+        className={rowClass}
       >
-        <div className="relative grid grid-cols-[1rem_minmax(0,1fr)_auto] gap-x-3 px-3 py-2.5">
-          <StatusDot tone={tone} pulse={tone === "live"} className="h-[22px] w-4" />
+        <div className="relative grid grid-cols-[minmax(0,1fr)_auto] gap-x-4 px-3 py-2.5">
           {/* The trigger's ::after covers the row; links sit above it. */}
           <CollapsibleTrigger
             data-toggle=""
-            className="min-w-0 text-left text-[15px] leading-[22px] font-medium text-foreground outline-none after:absolute after:inset-0 focus-visible:after:ring-3 focus-visible:after:ring-ring/50"
+            className="min-w-0 text-left text-[15px] leading-[22px] font-medium text-foreground outline-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-3 focus-visible:after:ring-ring/50"
           >
             <span
               className={cn("block", isExpanded ? "wrap-anywhere" : "truncate")}
@@ -212,54 +212,28 @@ export function NowSection({
               {title}
             </span>
           </CollapsibleTrigger>
-          <span className="flex select-none items-center gap-1.5 self-start font-mono text-[12px] leading-[22px] text-muted-foreground tabular-nums">
-            {/* Wide enough for any age, so the title never rewraps as it ticks */}
-            <span className="min-w-7 text-right">{timeAgo(updatedAt)}</span>
-            <ChevronRight
-              aria-hidden="true"
-              className={cn(
-                "size-4 shrink-0 transition-transform duration-(--duration-state)",
-                isExpanded && "rotate-90"
+          <RowAside status={status} project={isExpanded ? null : project} time={timeAgo(updatedAt)} />
+          {isExpanded ? (
+            <div className="col-span-2 flex min-w-0 flex-wrap items-center gap-x-3 text-[13px] leading-5 text-muted-foreground">
+              <Meta parts={[...meta, detail]} />
+              {pr && (
+                <a
+                  href={pr.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="relative z-1 shrink-0 rounded-sm text-foreground underline decoration-foreground/25 underline-offset-2 outline-none after:absolute after:-inset-x-1 after:-inset-y-1.5 hover:decoration-foreground focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:after:-inset-y-3"
+                >
+                  #{pr.number}
+                </a>
               )}
-            />
-          </span>
-          <div className="col-span-2 col-start-2 flex min-w-0 items-center gap-1.5 text-[13px] leading-5 text-muted-foreground">
-            <span className="flex min-w-0 items-center">
-              <span
-                className={cn(
-                  "shrink-0",
-                  tone === "live" && "font-medium text-success",
-                  tone === "warn" && "font-medium text-warning",
-                  tone === "danger" && "font-medium text-destructive"
-                )}
-              >
-                {status}
-              </span>
-              {/* Where and who; the rest shows once it is open, or when it went wrong */}
-              <Meta
-                lead
-                parts={
-                  isExpanded
-                    ? [...meta, detail]
-                    : [...meta.filter(Boolean).slice(0, 2), tone === "danger" && detail]
-                }
-              />
-            </span>
-            {pr && (
-              <a
-                href={pr.url}
-                target="_blank"
-                rel="noreferrer"
-                className="relative z-1 shrink-0 rounded-md bg-muted/70 px-1.5 py-0.5 font-mono text-[11px] leading-none text-foreground outline-none after:absolute after:-inset-x-1 after:-inset-y-1.5 hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:after:-inset-y-3"
-              >
-                #{pr.number}
-              </a>
-            )}
-          </div>
+            </div>
+          ) : (
+            <RowUnder status={status} project={project} />
+          )}
         </div>
         {isExpanded && (
           <CollapsiblePanel>
-            <div className="flex flex-col gap-3 pt-2 pr-3 pb-3 pl-10">{children}</div>
+            <div className="flex flex-col gap-3 px-3 pt-2 pb-3">{children}</div>
           </CollapsiblePanel>
         )}
       </Collapsible>
@@ -272,12 +246,13 @@ export function NowSection({
     return renderRow({
       key: a.key,
       motionId: agentMotionId(a),
-      tone: working ? "live" : "neutral",
-      status: a.quiet ? "Quiet" : working ? "Running" : "Answered",
+      status: working ? null : { tone: "neutral", label: a.quiet ? "Quiet" : "Answered" },
+      project: repoFilter ? null : a.repo,
       title: plainText(a.message),
       meta: [
         !repoFilter && a.repo && withIcon(<ProjectIcon name={a.repo} />, a.repo),
-        withIcon(<AgentIcon agent={a.agent} provider={a.provider} />, a.rexBlock ? `${a.agent} · Rex` : a.agent),
+        withIcon(<AgentIcon agent={a.agent} provider={a.provider} />, a.agent),
+        a.rexBlock && "Rex",
         sideBranch(a.branch),
         !a.rexBlock && multiHost && a.host,
       ],
@@ -287,7 +262,7 @@ export function NowSection({
           <RexTarget target={a} />
           <Markdown text={a.message} className="text-[15px] leading-normal text-foreground text-pretty" />
           <p className="text-[13px] text-muted-foreground">
-            {[a.repo, a.agent, a.branch, !a.rexBlock && a.host].filter(Boolean).join(" · ")}
+            {[a.repo, a.agent, a.branch, !a.rexBlock && a.host].filter(Boolean).join(", ")}
           </p>
         </>
       ),
@@ -297,7 +272,7 @@ export function NowSection({
   function renderThread(t: T3Thread) {
     const key = threadKey(t);
     const detail = details[key];
-    const { tone, label } = threadStatus(t);
+    const status = threadStatus(t);
     // What it is doing: the thread's name if it names the work, else its latest update or what
     // it was asked. Then the thread's name says who.
     const askText = t.latestAsk ? plainText(t.latestAsk) : null;
@@ -311,8 +286,8 @@ export function NowSection({
     return renderRow({
       key,
       motionId: threadMotionId(t),
-      tone,
-      status: label,
+      status,
+      project: repoFilter ? null : t.projectTitle,
       title: task ?? t.title,
       meta: [
         !repoFilter && withIcon(<ProjectIcon name={t.projectTitle} />, t.projectTitle),
@@ -368,7 +343,7 @@ export function NowSection({
           <ReplyForm
             label={`Message T3 thread ${t.title}`}
             placeholder="Send a message…"
-            className="bg-background/70 focus-within:bg-card dark:bg-background/55 dark:focus-within:bg-background/75"
+            className="bg-card"
             value={drafts[key] || ""}
             onChange={(v) => setDraft(key, v)}
             onSend={() => void sendToThread(t)}
@@ -380,7 +355,7 @@ export function NowSection({
             <span className="min-w-0 text-[13px] wrap-anywhere text-muted-foreground">
               {[t.projectTitle, t.branch, t.host]
                 .filter(Boolean)
-                .join(" · ")}
+                .join(", ")}
             </span>
             {t.t3Url && (
               <Button
@@ -403,18 +378,13 @@ export function NowSection({
 
   return (
     <section className="mb-8" aria-labelledby="in-progress">
-      <h2 id="in-progress" data-motion="h:in-progress" className="mb-2 scroll-mt-16 text-[13px] font-medium text-muted-foreground">
+      <h2 id="in-progress" data-motion="h:in-progress" className="mb-0.5 scroll-mt-16 text-[13px] font-medium text-muted-foreground">
         Active agents
       </h2>
-      <div className="overflow-hidden rounded-2xl bg-card shadow-(--elevation-card)">
+      <div className={listClass}>
         {rows.map((r, idx) => (
           <React.Fragment key={r.key}>
-            {idx > 0 && (
-              <div
-                aria-hidden="true"
-                className="pointer-events-none ml-10 h-(--border-hairline) bg-border/75"
-              />
-            )}
+            {idx > 0 && <RowDivider />}
             {r.kind === "agent" ? renderAgent(r.agent) : renderThread(r.thread)}
           </React.Fragment>
         ))}

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { ArrowUpRight, Check, ChevronDown, ChevronUp, Clock, CornerDownRight } from "lucide-react";
+import { ArrowUpRight, Check, ChevronDown, ChevronUp, Clock, CornerDownRight, Ellipsis } from "lucide-react";
 import { cn } from "cn";
 import { RexTarget } from "./RexTarget";
 import type { NeedsYouItem } from "../../shared/types";
@@ -14,13 +14,18 @@ import {
   t3LinkProps,
   type ThreadMessage,
 } from "../utils";
-import { AgentIcon, ProjectIcon, withIcon } from "./Icons";
 import { ClampedMarkdown, CopyTextButton, Markdown } from "./Markdown";
 import { Gallery } from "./Gallery";
 import { useAnimateLayout } from "./BoardMotion";
 import { ReplyForm } from "./ReplyForm";
 import { SwipeCard } from "./SwipeCard";
 import { Button } from "./ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "./ui/dropdown-menu";
 import { Kbd } from "./ui/kbd";
 
 interface NeedsYouProps {
@@ -173,6 +178,13 @@ export function NeedsYou({ items, multiHost, onRefresh, defer }: NeedsYouProps) 
     const multiAnswer = choices.filter((c) => chosen.includes(c)).join(", ");
 
     const canDefer = item.kind === "post";
+    const openT3Url = isT3Approval ? null : item.t3Url;
+    const dismiss =
+      item.kind === "post"
+        ? () => resolvePost(item.postId)
+        : item.id.startsWith("t3stop:")
+          ? () => dismissItem(item.id)
+          : null;
     const cardBody = (
       <div
         key={canDefer ? undefined : item.id}
@@ -186,107 +198,62 @@ export function NeedsYou({ items, multiHost, onRefresh, defer }: NeedsYouProps) 
             : "bg-(--warning-surface) ring-warning/30"
         )}
       >
-        <div className="-my-1 flex select-none flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[13px] text-muted-foreground">
-          <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 leading-5">
-            <span
-              className={cn(
-                "shrink-0 whitespace-nowrap font-semibold",
-                isBlocked ? "text-destructive" : "text-warning"
-              )}
-            >
+        <div className="-my-1 flex min-h-7 select-none items-center justify-between gap-3 text-[13px] text-muted-foreground">
+          <span className="min-w-0 leading-5">
+            <span className={cn("mr-2 font-semibold", isBlocked ? "text-destructive" : "text-warning")}>
               {isBlocked ? "Blocked" : isT3Approval ? "Approval" : "Question"}
             </span>
-            {item.repo && (
-              <>
-                <span aria-hidden="true">·</span>
-                {withIcon(<ProjectIcon name={item.repo} />, item.repo)}
-              </>
-            )}
-            <span aria-hidden="true">·</span>
-            {withIcon(
-              <AgentIcon agent={item.actor} provider={item.kind === "post" ? item.provider : undefined} />,
-              item.actor
-            )}
-            {multiHost && (
-              <span className="max-sm:hidden">
-                <span aria-hidden="true">· </span>
-                {item.host}
-              </span>
-            )}
-            <span className="whitespace-nowrap tabular-nums">
-              <span aria-hidden="true">· </span>
-              {ago(item.createdAt)}
-            </span>
+            {[item.repo, item.actor, multiHost && item.host, ago(item.createdAt)].filter(Boolean).join(", ")}
           </span>
-          <span className="-mx-2 flex shrink-0 flex-wrap items-center sm:ml-auto">
-            {canPeekThread && item.kind === "post" && (
-              <Button
-                variant="ghost"
-                size="xs"
-                aria-expanded={threadOpen}
-                className="text-muted-foreground"
-                onClick={() => toggleThreadPeek(item)}
+          {(canPeekThread || openT3Url || dismiss) && (
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                render={
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label="More actions"
+                    className="-mr-1.5 shrink-0 text-muted-foreground"
+                    disabled={busy[item.id]}
+                  />
+                }
               >
-                Thread
-                <ChevronDown
-                  aria-hidden="true"
-                  data-icon="inline-end"
-                  className={cn(
-                    "size-3.5 transition-transform duration-(--duration-state)",
-                    threadOpen && "rotate-180"
-                  )}
-                />
-              </Button>
-            )}
-            {!isT3Approval && item.t3Url && (
-              <Button
-                variant="ghost"
-                size="xs"
-                className="text-muted-foreground"
-                render={<a {...t3LinkProps(item.t3Url)} />}
-              >
-                Open T3
-                <ArrowUpRight data-icon="inline-end" className="size-3.5" />
-              </Button>
-            )}
-            {item.kind === "post" ? (
-              <>
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  title="Move to your tasks"
-                  className="text-muted-foreground"
-                  disabled={busy[item.id]}
-                  onClick={(e) =>
-                    act(e, item, "Moved to your tasks", () => deferToTodo(item.postId))
-                  }
-                >
-                  Later
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  data-done=""
-                  className="text-muted-foreground"
-                  disabled={busy[item.id]}
-                  onClick={(e) => act(e, item, "Dismissed", () => resolvePost(item.postId))}
-                >
-                  Dismiss
-                </Button>
-              </>
-            ) : item.id.startsWith("t3stop:") ? (
-              <Button
-                variant="ghost"
-                size="xs"
-                data-done=""
-                className="text-muted-foreground"
-                disabled={busy[item.id]}
-                onClick={(e) => act(e, item, "Dismissed", () => dismissItem(item.id))}
-              >
-                Dismiss
-              </Button>
-            ) : null}
-          </span>
+                <Ellipsis aria-hidden="true" className="size-4" />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="min-w-44">
+                {canPeekThread && item.kind === "post" && (
+                  <DropdownMenuItem onClick={() => toggleThreadPeek(item)}>
+                    {threadOpen ? "Hide latest message" : "Show latest message"}
+                  </DropdownMenuItem>
+                )}
+                {openT3Url && (
+                  <DropdownMenuItem render={<a {...t3LinkProps(openT3Url)} />}>Open T3</DropdownMenuItem>
+                )}
+                {item.kind === "post" && (
+                  <DropdownMenuItem
+                    onClick={(e) => act(e, item, "Moved to your tasks", () => deferToTodo(item.postId))}
+                  >
+                    Move to your tasks
+                  </DropdownMenuItem>
+                )}
+                {dismiss && (
+                  <DropdownMenuItem onClick={(e) => act(e, item, "Dismissed", dismiss)}>
+                    Dismiss
+                  </DropdownMenuItem>
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
+          {/* The E key's target, since the menu's items only exist while it is open */}
+          {dismiss && (
+            <button
+              type="button"
+              hidden
+              data-done=""
+              disabled={busy[item.id]}
+              onClick={(e) => act(e, item, "Dismissed", dismiss)}
+            />
+          )}
         </div>
 
         {item.kind === "post" && <RexTarget target={item} />}
@@ -562,7 +529,7 @@ export function NeedsYou({ items, multiHost, onRefresh, defer }: NeedsYouProps) 
             <span className="truncate">
               {`Show all ${items.length}`}
               {behindPreview && (
-                <span className="font-normal text-muted-foreground/75">{` · ${behindPreview}`}</span>
+                <span className="font-normal ml-2 text-muted-foreground/75">{behindPreview}</span>
               )}
             </span>
             <ChevronDown data-icon="inline-end" className="size-3.5 shrink-0" />

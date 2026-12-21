@@ -16,7 +16,6 @@ import { BoardMotion } from "./components/BoardMotion";
 import { plainText } from "./components/Markdown";
 import { NowSection, agentMotionId, threadMotionId } from "./components/NowSection";
 import { ShortcutsDialog } from "./components/ShortcutsDialog";
-import { StatusDot } from "./components/StatusDot";
 import { StreamSection } from "./components/StreamSection";
 import { TodoSection } from "./components/TodoSection";
 import { Button } from "./components/ui/button";
@@ -52,7 +51,8 @@ declare const __BODO_BUILD__: string;
 
 const ALL_REPOS = "__all__";
 const NO_ITEMS: NeedsYouItem[] = [];
-
+const jumpClass =
+  "relative cursor-pointer rounded-sm transition-colors outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:after:absolute pointer-coarse:after:-inset-x-1 pointer-coarse:after:-inset-y-2.5";
 
 const rowFor = (motionId: string) =>
   document.querySelector<HTMLElement>(`[data-motion="${CSS.escape(motionId)}"]`);
@@ -617,27 +617,8 @@ export function App() {
     const working =
       agents.filter((a) => a.state === "working" && !a.quiet).length + threads.filter(isLive).length;
     const failed = threads.filter((t) => isFailedT3Status(t.runStatus) && !isLive(t)).length;
-    const todayStr = new Date().toDateString();
-    const doneToday = stream.filter(
-      (p) =>
-        (p.state === "done" || (p.state === "todo" && p.resolvedAt !== null)) &&
-        new Date(p.createdAt).toDateString() === todayStr
-    ).length;
-    const activeStreamPostIds = new Set<string>([
-      ...agents.map((a) => a.postId),
-      ...threads.filter((t) => t.post).map((t) => t.post!.postId),
-    ]);
-    const newUpdates =
-      seenBefore == null
-        ? 0
-        : stream.filter(
-            (p) =>
-              Date.parse(p.createdAt) > seenBefore &&
-              !(p.state === "working" && activeStreamPostIds.has(p.id))
-          ).length;
-
-    return { needsYou, todos, t3Threads, agents, stream, working, failed, doneToday, newUpdates };
-  }, [state, activeRepo, openNeedsYou, orderedNeedsYou, hidden, seenBefore, searchQuery]);
+    return { needsYou, todos, t3Threads, agents, stream, working, failed };
+  }, [state, activeRepo, openNeedsYou, orderedNeedsYou, hidden, searchQuery]);
 
   // Tick faster (10s) when agents are actively running so durations feel live
   const hasLiveWork = (filtered?.working ?? 0) > 0;
@@ -667,16 +648,6 @@ export function App() {
     }
     if (visibleNeedsCount > 0) setJustCleared(false);
   }, [filtered, visibleNeedsCount]);
-
-  const mood: "attention" | "danger" | "live" | "calm" = !filtered
-    ? "calm"
-    : filtered.needsYou.length > 0
-      ? "attention"
-      : filtered.failed > 0
-        ? "danger"
-        : filtered.working > 0
-          ? "live"
-          : "calm";
 
   // What counts as news, and the notification each would show. An entry's key
   // changes when the same row has something new to say (it failed, or restarted).
@@ -800,7 +771,6 @@ export function App() {
 
   return (
     <div className="relative min-h-dvh isolate">
-      <div aria-hidden="true" className="bodo-ambient" data-mood={mood} />
       <header
         className={cn(
           "bodo-header sticky top-0 z-30 select-none border-b transition-[border-color] duration-(--duration-state)",
@@ -860,7 +830,7 @@ export function App() {
           </div>
           <div className="flex min-w-0 items-center gap-1">
             {repos.length > 1 && (
-              <div className="hidden sm:block">
+              <div className="min-w-0">
                 <Select
                   items={repoItems}
                   value={repoFilter}
@@ -890,9 +860,13 @@ export function App() {
                               {formatCount(waiting)} waiting
                             </span>
                           ) : failed > 0 ? (
-                            <StatusDot tone="danger" className="ml-auto h-3 w-2" />
+                            <span className="ml-auto text-[12px] text-destructive tabular-nums">
+                              {formatCount(failed)} failed
+                            </span>
                           ) : running > 0 ? (
-                            <StatusDot tone="live" pulse className="ml-auto h-3 w-2" />
+                            <span className="ml-auto text-[12px] text-muted-foreground tabular-nums">
+                              {formatCount(running)} running
+                            </span>
                           ) : null}
                         </SelectItem>
                       );
@@ -986,20 +960,13 @@ export function App() {
         ) : (
           <div aria-label="Connecting" role="status" className="animate-pulse motion-reduce:animate-none">
             <div className="mb-5 select-none">
-              <div className="h-8 w-52 rounded-md bg-muted" />
-              <div className="mt-2.5 flex gap-1.5">
-                <div className="h-6 w-24 rounded-full bg-muted/75" />
-                <div className="h-6 w-20 rounded-full bg-muted/60" />
-              </div>
+              <div className="h-8 w-52 rounded-md bg-foreground/8" />
+              <div className="mt-2 h-4 w-32 rounded-md bg-foreground/5" />
             </div>
-            <div className="mb-8 flex items-center gap-2">
-              <div className="h-12 flex-1 rounded-xl bg-muted/60" />
-              <div className="h-12 w-24 rounded-xl bg-muted/60" />
-            </div>
-            <div className="overflow-hidden rounded-2xl bg-card shadow-(--elevation-card)">
-              <div className="h-[60px] bg-muted/30" />
-              <div className="ml-11 h-(--border-hairline) bg-border/75" />
-              <div className="h-[60px] bg-muted/20" />
+            <div className="mb-8 h-11 rounded-xl bg-foreground/5" />
+            <div className="flex flex-col gap-5">
+              <div className="h-4 w-4/5 rounded-md bg-foreground/5" />
+              <div className="h-4 w-3/5 rounded-md bg-foreground/5" />
             </div>
           </div>
         )
@@ -1052,76 +1019,6 @@ export function App() {
                   </button>
                 </div>
               )}
-              {repos.length > 1 && (
-                <div
-                  role="tablist"
-                  aria-label="Filter by repository"
-                  className="-mx-5 mb-3.5 flex items-center gap-1.5 overflow-x-auto px-5 py-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:hidden"
-                >
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={repoFilter === ALL_REPOS}
-                    onClick={() => {
-                      haptic("light");
-                      setRepoFilter(ALL_REPOS);
-                    }}
-                    className={cn(
-                      "inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-3 text-[13px] font-medium transition-[background-color,color,scale] duration-(--duration-state) ease-(--easing-state) outline-none active:scale-[0.97] focus-visible:ring-3 focus-visible:ring-ring/50",
-                      repoFilter === ALL_REPOS
-                        ? "bg-foreground text-background"
-                        : "bg-card text-muted-foreground shadow-(--elevation-card) hover:text-foreground"
-                    )}
-                  >
-                    All
-                  </button>
-                  {repos.map((r) => {
-                    const active = repoFilter === r;
-                    const pulse = repoPulse.get(r.toLowerCase());
-                    const waiting = pulse?.waiting ?? 0;
-                    const failed = pulse?.failed ?? 0;
-                    const running = pulse?.running ?? 0;
-                    return (
-                      <button
-                        key={r}
-                        type="button"
-                        role="tab"
-                        aria-selected={active}
-                        onClick={() => {
-                          haptic("light");
-                          setRepoFilter(r);
-                        }}
-                        className={cn(
-                          "inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-3 text-[13px] font-medium transition-[background-color,color,scale] duration-(--duration-state) ease-(--easing-state) outline-none active:scale-[0.97] focus-visible:ring-3 focus-visible:ring-ring/50",
-                          active
-                            ? "bg-foreground text-background"
-                            : "bg-card text-muted-foreground shadow-(--elevation-card) hover:text-foreground"
-                        )}
-                      >
-                        <ProjectIcon name={r} />
-                        <span className="max-w-36 truncate">{r}</span>
-                        {waiting > 0 ? (
-                          <span
-                            className={cn(
-                              "inline-flex min-w-4 items-center justify-center rounded-full px-1 text-[11px] font-semibold tabular-nums",
-                              active
-                                ? "bg-background/20 text-background"
-                                : "bg-warning/15 text-warning"
-                            )}
-                          >
-                            {formatCount(waiting)}
-                          </span>
-                        ) : failed > 0 ? (
-                          <StatusDot tone="danger" className="h-3 w-2" />
-                        ) : running > 0 ? (
-                          <StatusDot tone="live" pulse className="h-3 w-2" />
-                        ) : null}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-
               <div className="flex items-center gap-2">
                 {justCleared && (
                   <span
@@ -1153,60 +1050,28 @@ export function App() {
                 </p>
               </div>
 
-              <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[12px] font-medium tabular-nums">
+              <p className="mt-1 text-[15px] text-muted-foreground tabular-nums">
                 {filtered.working > 0 ? (
-                  <button
-                    type="button"
-                    onClick={() => jumpToSection("in-progress")}
-                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-success/12 px-2.5 py-1 text-success transition-[background-color,scale] duration-(--duration-state) ease-(--easing-state) outline-none hover:bg-success/18 active:scale-[0.97] focus-visible:ring-3 focus-visible:ring-ring/50"
-                  >
-                    <StatusDot tone="live" pulse className="h-3 w-2.5" />
+                  <button type="button" onClick={() => jumpToSection("in-progress")} className={jumpClass}>
                     {formatCount(filtered.working)} running
                   </button>
                 ) : (
-                  <span className="inline-flex items-center gap-1.5 rounded-full bg-muted/80 px-2.5 py-1 text-muted-foreground">
-                    Standing by
-                  </span>
+                  "Nothing running"
                 )}
-                {filtered.failed > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => jumpToSection("in-progress")}
-                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-destructive/12 px-2.5 py-1 text-destructive transition-[background-color,scale] duration-(--duration-state) ease-(--easing-state) outline-none hover:bg-destructive/18 active:scale-[0.97] focus-visible:ring-3 focus-visible:ring-ring/50"
-                  >
-                    <StatusDot tone="danger" className="h-3 w-2.5" />
-                    {formatCount(filtered.failed)} failed
-                  </button>
+                {/* The headline says it when nothing else needs you */}
+                {filtered.failed > 0 && (filtered.needsYou.length > 0 || justCleared) && (
+                  <>
+                    {", "}
+                    <button
+                      type="button"
+                      onClick={() => jumpToSection("in-progress")}
+                      className={cn(jumpClass, "text-destructive hover:text-destructive")}
+                    >
+                      {formatCount(filtered.failed)} failed
+                    </button>
+                  </>
                 )}
-                {filtered.todos.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => jumpToSection("your-tasks")}
-                    className="inline-flex cursor-pointer items-center rounded-full bg-muted/80 px-2.5 py-1 text-muted-foreground transition-[background-color,color,scale] duration-(--duration-state) ease-(--easing-state) outline-none hover:bg-muted hover:text-foreground active:scale-[0.97] focus-visible:ring-3 focus-visible:ring-ring/50"
-                  >
-                    {formatCount(filtered.todos.length)} {filtered.todos.length === 1 ? "task" : "tasks"}
-                  </button>
-                )}
-                {filtered.newUpdates > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => jumpToSection("updates")}
-                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-info/12 px-2.5 py-1 text-info transition-[background-color,scale] duration-(--duration-state) ease-(--easing-state) outline-none hover:bg-info/18 active:scale-[0.97] focus-visible:ring-3 focus-visible:ring-ring/50"
-                  >
-                    <span aria-hidden="true" className="size-1.5 rounded-full bg-info" />
-                    {formatCount(filtered.newUpdates)} new
-                  </button>
-                )}
-                {filtered.doneToday > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => jumpToSection("updates")}
-                    className="inline-flex cursor-pointer items-center rounded-full bg-muted/80 px-2.5 py-1 text-muted-foreground transition-[background-color,color,scale] duration-(--duration-state) ease-(--easing-state) outline-none hover:bg-muted hover:text-foreground active:scale-[0.97] focus-visible:ring-3 focus-visible:ring-ring/50"
-                  >
-                    {formatCount(filtered.doneToday)} done today
-                  </button>
-                )}
-              </div>
+              </p>
             </div>
             <NeedsYou
               items={filtered.needsYou}
@@ -1214,31 +1079,20 @@ export function App() {
               onRefresh={() => void fetchState()}
               defer={defer}
             />
-            <div ref={composerBarRef} className="mb-6 flex items-center gap-2" data-motion="composer">
+            <div ref={composerBarRef} className="mb-8" data-motion="composer">
               <button
                 type="button"
                 data-shortcut="c"
                 onClick={() => openComposer()}
-                className="flex h-12 min-w-0 flex-1 items-center justify-between gap-3 rounded-xl bg-card px-4 text-left text-[15px] text-muted-foreground shadow-(--elevation-card) transition-[scale,box-shadow,color] duration-(--duration-state) ease-(--easing-state) outline-none hover:shadow-(--elevation-card-hover) active:scale-[0.97] focus-visible:ring-3 focus-visible:ring-ring/50"
+                className="flex h-11 w-full min-w-0 items-center justify-between gap-3 rounded-xl border border-foreground/12 px-3.5 text-left text-[15px] text-muted-foreground transition-[border-color,scale] duration-(--duration-state) ease-(--easing-state) outline-none hover:border-foreground/25 active:scale-[0.99] focus-visible:ring-3 focus-visible:ring-ring/50"
               >
                 <span className="truncate">
                   {state?.nodes.some((n) => n.online)
-                    ? "What should an agent work on?"
-                    : "Leave a note for your agents…"}
+                    ? "Give an agent work, or add a task…"
+                    : "Add a task or note…"}
                 </span>
                 <Kbd aria-hidden="true" className="shrink-0 pointer-coarse:hidden">
                   C
-                </Kbd>
-              </button>
-              <button
-                type="button"
-                data-shortcut="t"
-                onClick={() => openComposer("task")}
-                className="flex h-12 shrink-0 items-center gap-2 rounded-xl bg-card px-3.5 text-[15px] text-muted-foreground shadow-(--elevation-card) transition-[scale,box-shadow,color] duration-(--duration-state) ease-(--easing-state) outline-none hover:text-foreground hover:shadow-(--elevation-card-hover) active:scale-[0.97] focus-visible:ring-3 focus-visible:ring-ring/50"
-              >
-                <span>+ Task</span>
-                <Kbd aria-hidden="true" className="pointer-coarse:hidden">
-                  T
                 </Kbd>
               </button>
             </div>
@@ -1246,7 +1100,6 @@ export function App() {
               todos={filtered.todos}
               repoFilter={activeRepo}
               canDelegate={Boolean(state?.nodes.some((n) => n.online))}
-              onAdd={() => openComposer("task")}
               onHandToAgent={(todo) => openComposer("t3", todo)}
               defer={defer}
             />

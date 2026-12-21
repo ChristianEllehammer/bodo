@@ -222,7 +222,7 @@ export function useBoardHotkeys({ enabled, onCompose, onNewTask, onSearch, onUnd
 
       const target = e.target as HTMLElement | null;
       // A dialog, such as a picture opened full screen, has its own keys
-      if (target?.closest('[role="dialog"]')) return;
+      if (target?.closest('[role="dialog"], [role="menu"]')) return;
       const typing =
         target?.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target?.tagName ?? "");
       if (typing) {
