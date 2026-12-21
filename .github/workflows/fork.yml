@@ -1,0 +1,53 @@
+name: Fork
+
+# Checks this fork's own branches, and drafts a release when a version is tagged.
+# A draft is visible to the owner only; publishing it is a manual step on GitHub.
+on:
+  push:
+    branches: [dev, uat, production]
+    tags: ["v*-fork.*"]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    if: github.repository == 'ChristianEllehammer/bodo'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - run: bun run build:web
+      - run: bun run typecheck
+      - run: bun test
+
+  draft-release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Only release what is on production
+        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/production
+      - name: Draft the release
+        run: |
+          {
+            echo "An unofficial build of [Bodo](https://github.com/brijr/bodo) by brijr, with improvements from this fork."
+            echo
+            echo "Install or update to exactly this version:"
+            echo
+            echo '```sh'
+            echo "curl -fsSL https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$TAG/install.sh | BODO_REPO=$GITHUB_REPOSITORY BODO_REF=$TAG sh"
+            echo '```'
+            echo
+            echo "This replaces an official Bodo installed the same way. Your data in \`~/.bodo\` is kept."
+          } > notes.md
+          gh release create "$TAG" --draft --verify-tag --title "Bodo $TAG" --notes-file notes.md --generate-notes
