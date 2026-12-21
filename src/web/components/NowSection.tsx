@@ -99,11 +99,11 @@ export function NowSection({
     (r) => (isFailedRow(r) ? `failed:${r.key}` : r.key),
     scope
   );
-  // Failures never hide behind "Show more"
-  let shownActive = 0;
-  const capped = current.filter((r) => isFailedRow(r) || shownActive++ < MAX_ACTIVE);
-  const rows = showAll ? current : capped;
-  const hiddenCount = current.length - rows.length;
+  // Failed runs have stopped, so they get their own list above the active ones
+  const failedRows = current.filter(isFailedRow);
+  const active = current.filter((r) => !isFailedRow(r));
+  const rows = showAll ? active : active.slice(0, MAX_ACTIVE);
+  const hiddenCount = active.length - rows.length;
 
   async function loadThreadMessages(t: T3Thread) {
     const key = threadKey(t);
@@ -272,7 +272,8 @@ export function NowSection({
   function renderThread(t: T3Thread) {
     const key = threadKey(t);
     const detail = details[key];
-    const status = threadStatus(t);
+    // In the Failed list the heading already says it
+    const status = isFailed(t) ? null : threadStatus(t);
     // What it is doing: the thread's name if it names the work, else its latest update or what
     // it was asked. Then the thread's name says who.
     const askText = t.latestAsk ? plainText(t.latestAsk) : null;
@@ -373,33 +374,50 @@ export function NowSection({
     });
   }
 
+  const renderRows = (list: Row[]) => (
+    <div className={listClass}>
+      {list.map((r, idx) => (
+        <React.Fragment key={r.key}>
+          {idx > 0 && <RowDivider />}
+          {r.kind === "agent" ? renderAgent(r.agent) : renderThread(r.thread)}
+        </React.Fragment>
+      ))}
+    </div>
+  );
+  const headingClass = "mb-0.5 scroll-mt-16 text-[13px] font-medium text-muted-foreground";
+
   // The headline already says when nobody is working
-  if (rows.length === 0) return null;
+  if (failedRows.length === 0 && rows.length === 0) return null;
 
   return (
-    <section className="mb-8" aria-labelledby="in-progress">
-      <h2 id="in-progress" data-motion="h:in-progress" className="mb-0.5 scroll-mt-16 text-[13px] font-medium text-muted-foreground">
-        Active agents
-      </h2>
-      <div className={listClass}>
-        {rows.map((r, idx) => (
-          <React.Fragment key={r.key}>
-            {idx > 0 && <RowDivider />}
-            {r.kind === "agent" ? renderAgent(r.agent) : renderThread(r.thread)}
-          </React.Fragment>
-        ))}
-      </div>
-      {(hiddenCount > 0 || showAll) && (
-        <Button
-          variant="ghost"
-          size="sm"
-          data-motion="more-agents"
-          className="mt-1 -ml-2.5 text-muted-foreground"
-          onClick={() => animateLayout(() => setShowAll((v) => !v))}
-        >
-          {showAll ? "Show fewer" : `Show ${hiddenCount} more`}
-        </Button>
+    <>
+      {failedRows.length > 0 && (
+        <section className="mb-8" aria-labelledby="failed">
+          <h2 id="failed" data-motion="h:failed" className={cn(headingClass, "text-destructive")}>
+            Failed
+          </h2>
+          {renderRows(failedRows)}
+        </section>
       )}
-    </section>
+      {rows.length > 0 && (
+        <section className="mb-8" aria-labelledby="in-progress">
+          <h2 id="in-progress" data-motion="h:in-progress" className={headingClass}>
+            Active agents
+          </h2>
+          {renderRows(rows)}
+          {(hiddenCount > 0 || showAll) && (
+            <Button
+              variant="ghost"
+              size="sm"
+              data-motion="more-agents"
+              className="mt-1 -ml-2.5 text-muted-foreground"
+              onClick={() => animateLayout(() => setShowAll((v) => !v))}
+            >
+              {showAll ? "Show fewer" : `Show ${hiddenCount} more`}
+            </Button>
+          )}
+        </section>
+      )}
+    </>
   );
 }
