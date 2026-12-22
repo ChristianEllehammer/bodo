@@ -5,7 +5,7 @@ name: Fork
 on:
   push:
     branches: [dev, uat, production]
-    tags: ["v*-fork.*"]
+    tags: ["fork-v*"]
 
 permissions:
   contents: read
