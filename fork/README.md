@@ -41,6 +41,10 @@ To add one:
 To take it away: `tailscale serve --https=<port> off`. The computer must be awake. Tailscale
 remembers the addresses after a reboot.
 
+The label at the top also names the build, for example `UAT · 08a9887`. Copies with the same number
+run the same code; `fork.N` appears when the code is exactly that release. `lane.sh status` shows the
+same names (for the folder as it is now, which a running copy picks up when restarted).
+
 The name, icon and label come from `fork/brand/`, applied when `BODO_LANE` is set (lane.sh does that).
 `fork/brand/make-icons.sh` redraws the icons.
 
