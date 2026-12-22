@@ -21,6 +21,17 @@ Each keeps its data in `~/.bodo-lanes/<name>` and has no link to T3. The everyda
 `~/.bodo`, port 4406, running brijr's version. Never run `bodo service install` from a copy, because
 it would take over the everyday Bodo's background service.
 
+### Try UAT on a phone
+
+UAT has a private Tailscale address, reachable only by devices signed in to the owner's Tailscale:
+
+1. `tailscale serve --bg --https=8444 http://127.0.0.1:4430`
+2. Save the address it prints in `~/.bodo-lanes/uat/url`, then `fork/lane.sh restart uat`
+
+The computer must be awake and UAT running. Tailscale remembers the address after a reboot, but the
+copies do not start by themselves: run `fork/lane.sh start uat`. To take the address away again:
+`tailscale serve --https=8444 off`. Port 8443 belongs to the everyday Bodo.
+
 ## Move work along
 
 1. Start an improvement from `main`: `git switch -c fix/something upstream/main`

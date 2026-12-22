@@ -4,6 +4,8 @@
 #
 # Each copy has its own port and data folder, listens on this machine only, and
 # never reads T3, so it cannot touch the everyday Bodo (~/.bodo, port 4406).
+# To reach one from a phone, put Tailscale in front of it and save that address
+# in ~/.bodo-lanes/<name>/url; see fork/README.md.
 # Never run `bodo service install` from these copies: the service name is shared.
 set -eu
 
@@ -36,6 +38,8 @@ start() {
     echo "Port $port is used by something else, so $lane was not started." >&2; exit 1
   fi
   mkdir -p "$home/no-t3"
+  public="$url"
+  if [ -s "$home/url" ]; then public="$(cat "$home/url")"; fi
   cd "$WORKTREES/$lane"
   bun install --no-save >"$home/build.log" 2>&1 || { cat "$home/build.log" >&2; exit 1; }
   if [ "$lane" = dev ]; then
@@ -45,7 +49,7 @@ start() {
   else
     bun run build:web >>"$home/build.log" 2>&1 || { cat "$home/build.log" >&2; exit 1; }
     nohup env BODO_HOME="$home" T3CODE_HOME="$home/no-t3" \
-      bun run bin/bodo.ts up --service --port "$port" --bind 127.0.0.1 --url "$url" \
+      bun run bin/bodo.ts up --service --port "$port" --bind 127.0.0.1 --url "$public" \
       --no-tailscale --no-t3 >"$home/run.log" 2>&1 </dev/null &
   fi
   i=0
@@ -67,6 +71,7 @@ stop() {
 
 status() {
   if [ -n "$(pid_of "$1")" ]; then state="running  http://127.0.0.1:$(port_of "$1")"; else state="stopped"; fi
+  if [ -s "$DATA/$1/url" ]; then state="$state  $(cat "$DATA/$1/url")"; fi
   printf '%-11s %-9s %s\n' "$1" "$(git -C "$WORKTREES/$1" rev-parse --short HEAD)" "$state"
 }
 
