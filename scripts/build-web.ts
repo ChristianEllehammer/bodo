@@ -78,6 +78,9 @@ export async function buildWeb(outDir: string, opts: { dev?: boolean } = {}): Pr
     writeFile(path.join(outDir, "version.json"), JSON.stringify({ version: buildId }) + "\n"),
     ...(opts.dev ? [] : [generateSplashScreens(outDir)]),
   ]);
+  // This fork only: tell the dev, uat and production copies apart
+  const lane = process.env.BODO_LANE;
+  if (lane) await (await import("../fork/brand/brand")).brand(outDir, lane);
 }
 
 if (import.meta.main) {

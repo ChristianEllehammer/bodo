@@ -1,7 +1,7 @@
 #!/bin/sh
 # Runs this fork's dev, uat and production copies side by side.
 # Usage: fork/lane.sh start|stop|restart|status [dev|uat|production]
-#        fork/lane.sh autostart uat on|off|status   (start uat at login, macOS)
+#        fork/lane.sh autostart dev|uat|production on|off|status   (start at login, macOS)
 #
 # Each copy has its own port and data folder, listens on this machine only, and
 # never reads T3, so it cannot touch the everyday Bodo (~/.bodo, port 4406).
@@ -14,10 +14,21 @@ WORKTREES="$(cd "$(dirname "$0")/../.." && pwd)"
 DATA="$HOME/.bodo-lanes"
 LANES="dev uat production"
 USAGE="Usage: fork/lane.sh start|stop|restart|status [dev|uat|production]
-       fork/lane.sh autostart uat on|off|status"
-# Only uat can start at login. The label is separate from the everyday Bodo's.
-LABEL=com.christianellehammer.bodo-uat
-PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+       fork/lane.sh autostart dev|uat|production on|off|status"
+
+# Login item labels, separate from the everyday Bodo's
+label_of() { echo "com.christianellehammer.bodo-$1"; }
+plist_of() { echo "$HOME/Library/LaunchAgents/$(label_of "$1").plist"; }
+loaded() { launchctl print "gui/$(id -u)/$(label_of "$1")" >/dev/null 2>&1; }
+
+wait_for() {
+  i=0
+  until curl -sf -m 2 "http://127.0.0.1:$(port_of "$1")/api/health" >/dev/null 2>&1; do
+    i=$((i + 1))
+    if [ "$i" -gt "$2" ]; then echo "$1 did not start; see $DATA/$1/run.log and build.log" >&2; exit 1; fi
+    sleep 0.5
+  done
+}
 
 port_of() {
   case "$1" in
@@ -44,26 +55,28 @@ start() {
     echo "Port $port is used by something else, so $lane was not started." >&2; exit 1
   fi
   mkdir -p "$home/no-t3"
+  # With a login item, let macOS start it, so it outlives the shell that asked.
+  # XPC_SERVICE_NAME is the label when this script is the login item itself.
+  if [ "${XPC_SERVICE_NAME:-}" != "$(label_of "$lane")" ] && loaded "$lane"; then
+    launchctl kickstart "gui/$(id -u)/$(label_of "$lane")"
+    wait_for "$lane" 120
+    echo "$lane started by its login item: $url"; return
+  fi
   public="$url"
   if [ -s "$home/url" ]; then public="$(cat "$home/url")"; fi
   cd "$WORKTREES/$lane"
   bun install --no-save >"$home/build.log" 2>&1 || { cat "$home/build.log" >&2; exit 1; }
   if [ "$lane" = dev ]; then
     # Demo data in memory; rebuilds and reloads when a file is saved
-    nohup env BODO_HOME="$home" T3CODE_HOME="$home/no-t3" \
+    nohup env BODO_LANE="$lane" BODO_HOME="$home" T3CODE_HOME="$home/no-t3" \
       bun run scripts/demo.ts --port "$port" >"$home/run.log" 2>&1 </dev/null &
   else
-    bun run build:web >>"$home/build.log" 2>&1 || { cat "$home/build.log" >&2; exit 1; }
+    BODO_LANE="$lane" bun run build:web >>"$home/build.log" 2>&1 || { cat "$home/build.log" >&2; exit 1; }
     nohup env BODO_HOME="$home" T3CODE_HOME="$home/no-t3" \
       bun run bin/bodo.ts up --service --port "$port" --bind 127.0.0.1 --url "$public" \
       --no-tailscale --no-t3 >"$home/run.log" 2>&1 </dev/null &
   fi
-  i=0
-  until curl -sf -m 2 "$url/api/health" >/dev/null 2>&1; do
-    i=$((i + 1))
-    if [ "$i" -gt 40 ]; then echo "$lane did not start; see $home/run.log" >&2; exit 1; fi
-    sleep 0.5
-  done
+  wait_for "$lane" 40
   echo "$lane started: $url"
 }
 
@@ -81,14 +94,15 @@ status() {
   printf '%-11s %-9s %s\n' "$1" "$(git -C "$WORKTREES/$1" rev-parse --short HEAD)" "$state"
 }
 
-# A login item that runs `lane.sh start uat`, retrying until one start succeeds
+# A login item that runs `lane.sh start <copy>`, retrying until one start succeeds
 # (the network may not be up yet, and bun install can need it). After that it
-# does not restart uat, so `lane.sh stop uat` still stops it.
+# does not restart it, so `lane.sh stop` still stops it.
 autostart_on() {
-  script="$WORKTREES/uat/fork/lane.sh"
+  lane="$1"; LABEL="$(label_of "$lane")"; PLIST="$(plist_of "$lane")"
+  script="$WORKTREES/$lane/fork/lane.sh"
   [ -f "$script" ] || { echo "Not found: $script" >&2; exit 1; }
   bun="$(command -v bun)" || { echo "bun is not on PATH" >&2; exit 1; }
-  mkdir -p "$DATA/uat" "$(dirname "$PLIST")"
+  mkdir -p "$DATA/$lane" "$(dirname "$PLIST")"
   # A login starts with a bare PATH: add bun's folder and lsof's (/usr/sbin).
   # AbandonProcessGroup keeps the server running after the script has finished.
   cat >"$PLIST" <<PLIST_END
@@ -102,7 +116,7 @@ autostart_on() {
     <string>/bin/sh</string>
     <string>$script</string>
     <string>start</string>
-    <string>uat</string>
+    <string>$lane</string>
   </array>
   <key>EnvironmentVariables</key>
   <dict>
@@ -115,30 +129,31 @@ autostart_on() {
   </dict>
   <key>ThrottleInterval</key><integer>30</integer>
   <key>AbandonProcessGroup</key><true/>
-  <key>StandardOutPath</key><string>$DATA/uat/autostart.log</string>
-  <key>StandardErrorPath</key><string>$DATA/uat/autostart.log</string>
+  <key>StandardOutPath</key><string>$DATA/$lane/autostart.log</string>
+  <key>StandardErrorPath</key><string>$DATA/$lane/autostart.log</string>
 </dict>
 </plist>
 PLIST_END
   launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
   launchctl enable "gui/$(id -u)/$LABEL"
   launchctl bootstrap "gui/$(id -u)" "$PLIST"
-  echo "uat now starts at login ($PLIST)"
+  echo "$lane now starts at login ($PLIST)"
 }
 
-# Removes the login item only. A running uat keeps running; data and logs stay.
+# Removes the login item only. A running copy keeps running; data and logs stay.
 autostart_off() {
+  LABEL="$(label_of "$1")"; PLIST="$(plist_of "$1")"
   launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
   rm -f "$PLIST"
-  echo "uat no longer starts at login"
+  echo "$1 no longer starts at login"
 }
 
 autostart_status() {
-  if [ ! -f "$PLIST" ]; then echo "autostart uat: off"; return; fi
-  if launchctl print "gui/$(id -u)/$LABEL" >/dev/null 2>&1; then
-    echo "autostart uat: on"
+  if [ ! -f "$(plist_of "$1")" ]; then echo "autostart $1: off"; return; fi
+  if loaded "$1"; then
+    echo "autostart $1: on"
   else
-    echo "autostart uat: installed, loads at next login"
+    echo "autostart $1: installed, loads at next login"
   fi
 }
 
@@ -146,9 +161,10 @@ action="${1:-status}"
 case "$action" in
   start | stop | restart | status) ;;
   autostart)
-    [ "${2:-}" = uat ] || { echo "$USAGE" >&2; exit 1; }
+    [ -n "${2:-}" ] || { echo "$USAGE" >&2; exit 1; }
+    port_of "$2" >/dev/null
     case "${3:-status}" in
-      on | off | status) "autostart_${3:-status}" ;;
+      on | off | status) "autostart_${3:-status}" "$2" ;;
       *) echo "$USAGE" >&2; exit 1 ;;
     esac
     exit ;;
