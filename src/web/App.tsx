@@ -632,6 +632,8 @@ export function App() {
   const [justCleared, setJustCleared] = useState(false);
   const prevNeedsCountRef = useRef<number | null>(null);
   const visibleNeedsCount = filtered?.needsYou.length ?? 0;
+  // A filter or a picked project must not make waiting questions look answered
+  const hiddenNeedsCount = filtered ? needsYouCount - visibleNeedsCount : 0;
   useEffect(() => {
     if (!filtered) return;
     const prev = prevNeedsCountRef.current;
@@ -1072,6 +1074,22 @@ export function App() {
                   </>
                 )}
               </p>
+              {hiddenNeedsCount > 0 && (
+                <p className="mt-1 text-[15px] tabular-nums">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      clearSearch();
+                      setRepoFilter(ALL_REPOS);
+                    }}
+                    className={cn(jumpClass, "font-medium text-warning hover:text-warning hover:underline")}
+                  >
+                    {`${formatCount(hiddenNeedsCount)} ${visibleNeedsCount > 0 ? "more " : ""}waiting on you${
+                      searchQuery.trim() ? ", hidden by this filter" : " in other projects"
+                    }. Show all`}
+                  </button>
+                </p>
+              )}
             </div>
             <NeedsYou
               items={filtered.needsYou}
