@@ -1,6 +1,7 @@
 #!/bin/sh
 # Runs this fork's dev, uat and production copies side by side.
-# Usage: fork/lane.sh start|stop|restart|status [dev|uat|production]
+# Usage: fork/lane.sh start|stop|restart|status [dev|uat|production|pr-<n>]
+# pr-<n> copies are temporary previews, made and removed by fork/preview.sh.
 #        fork/lane.sh autostart dev|uat|production on|off|status   (start at login, macOS)
 #
 # Each copy has its own port and data folder, listens on this machine only, and
@@ -35,6 +36,8 @@ port_of() {
     dev) echo 4420 ;; # the demo boards also use 4421 to 4423
     uat) echo 4430 ;;
     production) echo 4440 ;;
+    pr-*[!0-9]* | pr-) echo "Unknown copy: $1" >&2; exit 1 ;;
+    pr-*) echo $((4500 + ${1#pr-})) ;;
     *) echo "Unknown copy: $1 (use dev, uat or production)" >&2; exit 1 ;;
   esac
 }
@@ -72,6 +75,10 @@ start() {
       bun run scripts/demo.ts --port "$port" >"$home/run.log" 2>&1 </dev/null &
   else
     BODO_LANE="$lane" bun run build:web >>"$home/build.log" 2>&1 || { cat "$home/build.log" >&2; exit 1; }
+    case "$lane" in
+      pr-*) bun "$WORKTREES/dev/fork/brand/brand.ts" "$PWD/dist/web" "$lane" >>"$home/build.log" 2>&1 ||
+        { cat "$home/build.log" >&2; exit 1; } ;;
+    esac
     nohup env BODO_HOME="$home" T3CODE_HOME="$home/no-t3" \
       bun run bin/bodo.ts up --service --port "$port" --bind 127.0.0.1 --url "$public" \
       --no-tailscale --no-t3 >"$home/run.log" 2>&1 </dev/null &
@@ -91,7 +98,8 @@ stop() {
 status() {
   if [ -n "$(pid_of "$1")" ]; then state="running  http://127.0.0.1:$(port_of "$1")"; else state="stopped"; fi
   if [ -s "$DATA/$1/url" ]; then state="$state  $(cat "$DATA/$1/url")"; fi
-  printf '%-11s %-16s %s\n' "$1" "$("$WORKTREES/dev/fork/build-id.sh" "$WORKTREES/$1")" "$state"
+  case "$1" in uat | production) channel=beta ;; *) channel=dev ;; esac
+  printf '%-11s %-20s %s\n' "$1" "$("$WORKTREES/dev/fork/build-id.sh" "$WORKTREES/$1" "$channel")" "$state"
 }
 
 # A login item that runs `lane.sh start <copy>`, retrying until one start succeeds
@@ -100,6 +108,7 @@ status() {
 autostart_on() {
   lane="$1"; LABEL="$(label_of "$lane")"; PLIST="$(plist_of "$lane")"
   script="$WORKTREES/$lane/fork/lane.sh"
+  case "$lane" in pr-*) script="$WORKTREES/dev/fork/lane.sh" ;; esac
   [ -f "$script" ] || { echo "Not found: $script" >&2; exit 1; }
   bun="$(command -v bun)" || { echo "bun is not on PATH" >&2; exit 1; }
   mkdir -p "$DATA/$lane" "$(dirname "$PLIST")"
@@ -170,7 +179,11 @@ case "$action" in
     exit ;;
   *) echo "$USAGE" >&2; exit 1 ;;
 esac
-for lane in ${2:-$LANES}; do
+previews=""
+for dir in "$WORKTREES"/pr-*; do
+  [ ! -d "$dir" ] || previews="$previews ${dir##*/}"
+done
+for lane in ${2:-$LANES$previews}; do
   port_of "$lane" >/dev/null
   if [ "$action" = restart ]; then (stop "$lane"); (start "$lane"); else ("$action" "$lane"); fi
 done

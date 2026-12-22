@@ -41,9 +41,9 @@ To add one:
 To take it away: `tailscale serve --https=<port> off`. The computer must be awake. Tailscale
 remembers the addresses after a reboot.
 
-The label at the top also names the build, for example `UAT · 08a9887`. Copies with the same number
-run the same code; `fork.N` appears when the code is exactly that release. `lane.sh status` shows the
-same names (for the folder as it is now, which a running copy picks up when restarted).
+The label at the top also names the version, for example `UAT · 1.2.0-beta (90)`; see Versions below.
+`lane.sh status` shows the same (for the folder as it is now, which a running copy picks up when
+restarted).
 
 The name, icon and label come from `fork/brand/`, applied when `BODO_LANE` is set (lane.sh does that).
 `fork/brand/make-icons.sh` redraws the icons.
@@ -61,6 +61,16 @@ copy it does not restart it, so `lane.sh stop` still works. While the login item
 
 `off` removes that file and nothing else: a running copy keeps running, and data and logs stay.
 Run `on` again if bun or the worktrees move.
+
+### Preview one open change
+
+`fork/preview.sh add <pr> [git-ref]` and `fork/preview.sh remove <pr>`
+
+`add` puts a pull request to brijr, on its own, on the phone as **Bodo PR <n>** (pink), with a copy of
+UAT's sample data. It uses local port 4500+n and Tailscale port 8500+n, and starts at login like the
+others. With a git ref it previews that instead, under the number you give. Run `add` again to update
+it. `remove` takes away the address, login item and folder; its data stays in `~/.bodo-lanes/pr-<n>`.
+Only preview your own code: it runs on this Mac.
 
 ## Move work along
 
@@ -81,8 +91,21 @@ Store them on the `evidence` branch under `pr-<number>/` and show them in the pu
 
 `git fetch upstream`, fast-forward `main`, then merge `main` into `dev` and move it along as above.
 
+## Versions
+
+A version reads `major.minor.patch (build)`, for example `1.2.0 (90)`.
+
+- **major** for a change that breaks how you use it, **minor** for new features, **patch** for fixes.
+- **build** counts every change, so a higher number is newer.
+- `-beta` (UAT, or production running something unreleased) and `-dev` (dev and previews) mean
+  not released. No suffix means stable: exactly a published release.
+
+`fork/VERSION` holds the next version; after a release the patch number counts up by itself. Change
+the file for a new minor or major version. This is the fork's own numbering, separate from brijr's.
+The first two releases, `v0.1.0-fork.1` and `.2`, count as 1.0.0 and 1.1.0.
+
 ## Release
 
-Versions are brijr's version plus a counter: `v0.1.0-fork.1`, `v0.1.0-fork.2`, and so on.
-Tag a commit on `production` and push the tag. GitHub runs the checks and prepares a draft release.
-It becomes public only when it is published by hand on the Releases page.
+Tag a commit on `production` as `fork-v<version>`, for example `fork-v1.2.0`, and push the tag. GitHub
+runs the checks and prepares a draft release. It becomes public only when it is published by hand
+on the Releases page. Rebuild the copies afterwards (`fork/lane.sh restart`) so they drop `-beta`.
