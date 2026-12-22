@@ -91,7 +91,7 @@ stop() {
 status() {
   if [ -n "$(pid_of "$1")" ]; then state="running  http://127.0.0.1:$(port_of "$1")"; else state="stopped"; fi
   if [ -s "$DATA/$1/url" ]; then state="$state  $(cat "$DATA/$1/url")"; fi
-  printf '%-11s %-9s %s\n' "$1" "$(git -C "$WORKTREES/$1" rev-parse --short HEAD)" "$state"
+  printf '%-11s %-16s %s\n' "$1" "$("$WORKTREES/dev/fork/build-id.sh" "$WORKTREES/$1")" "$state"
 }
 
 # A login item that runs `lane.sh start <copy>`, retrying until one start succeeds
