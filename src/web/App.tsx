@@ -635,6 +635,8 @@ export function App() {
   const visibleNeedsCount = filtered?.needsYou.length ?? 0;
   // Picking a project or typing a filter hides cards without answering them
   const view = `${activeRepo ?? ""}\n${searchQuery.trim()}`;
+  // A filter or a picked project must not make waiting questions look answered
+  const hiddenNeedsCount = filtered ? needsYouCount - visibleNeedsCount : 0;
   useEffect(() => {
     if (!filtered) return;
     const prev = prevNeedsCountRef.current;
@@ -1055,7 +1057,9 @@ export function App() {
                         ? `${formatCount(filtered.failed)} ${filtered.failed === 1 ? "run failed" : "runs failed"}`
                         : filtered.todos.length > 0
                           ? `${formatCount(filtered.todos.length)} ${filtered.todos.length === 1 ? "task for you" : "tasks for you"}`
-                          : "Nothing needs you"}
+                          : hiddenNeedsCount > 0
+                            ? "Nothing here needs you"
+                            : "Nothing needs you"}
                 </h1>
               </div>
 
@@ -1081,6 +1085,22 @@ export function App() {
                   </>
                 )}
               </p>
+              {hiddenNeedsCount > 0 && (
+                <p className="mt-1 text-[15px] tabular-nums">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      clearSearch();
+                      setRepoFilter(ALL_REPOS);
+                    }}
+                    className={cn(jumpClass, "font-medium text-warning hover:text-warning hover:underline")}
+                  >
+                    {`${formatCount(hiddenNeedsCount)} ${visibleNeedsCount > 0 ? "more " : ""}waiting on you${
+                      searchQuery.trim() ? ", hidden by this filter" : " in other projects"
+                    }. Show all`}
+                  </button>
+                </p>
+              )}
             </div>
             <NeedsYou
               items={filtered.needsYou}
