@@ -24,10 +24,7 @@ case "$action" in
       git -C "$WORKTREES/dev" worktree add -q --detach "$dir" "$ref"
     fi
     mkdir -p "$DATA/$lane"
-    if [ ! -f "$DATA/$lane/bodo.sqlite" ] && [ -f "$DATA/uat/bodo.sqlite" ]; then
-      sqlite3 "$DATA/uat/bodo.sqlite" ".backup '$DATA/$lane/bodo.sqlite'"
-    fi
-    out="$(tailscale serve --bg --https="$https" "http://127.0.0.1:$((4500 + n))" 2>&1)" || { echo "$out" >&2; exit 1; }
+    out="$(tailscale serve --bg --https="$https" "http://127.0.0.1:$((4500 + 10 * n))" 2>&1)" || { echo "$out" >&2; exit 1; }
     url="$(echo "$out" | grep -o 'https://[^ ]*\.ts\.net:[0-9]*' | head -n 1)"
     echo "$url" >"$DATA/$lane/url"
     "$LANE_SH" autostart "$lane" on

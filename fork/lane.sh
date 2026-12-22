@@ -37,7 +37,7 @@ port_of() {
     uat) echo 4430 ;;
     production) echo 4440 ;;
     pr-*[!0-9]* | pr-) echo "Unknown copy: $1" >&2; exit 1 ;;
-    pr-*) echo $((4500 + ${1#pr-})) ;;
+    pr-*) echo $((4500 + 10 * ${1#pr-})) ;; # the demo boards take the next 3 too
     *) echo "Unknown copy: $1 (use dev, uat or production)" >&2; exit 1 ;;
   esac
 }
@@ -69,21 +69,23 @@ start() {
   if [ -s "$home/url" ]; then public="$(cat "$home/url")"; fi
   cd "$WORKTREES/$lane"
   bun install --no-save >"$home/build.log" 2>&1 || { cat "$home/build.log" >&2; exit 1; }
-  if [ "$lane" = dev ]; then
+  case "$lane" in dev | pr-*) demo=1 ;; *) demo="" ;; esac
+  if [ -n "$demo" ]; then
     # Demo data in memory; rebuilds and reloads when a file is saved
     nohup env BODO_LANE="$lane" BODO_HOME="$home" T3CODE_HOME="$home/no-t3" \
       bun run scripts/demo.ts --port "$port" >"$home/run.log" 2>&1 </dev/null &
   else
     BODO_LANE="$lane" bun run build:web >>"$home/build.log" 2>&1 || { cat "$home/build.log" >&2; exit 1; }
-    case "$lane" in
-      pr-*) bun "$WORKTREES/dev/fork/brand/brand.ts" "$PWD/dist/web" "$lane" >>"$home/build.log" 2>&1 ||
-        { cat "$home/build.log" >&2; exit 1; } ;;
-    esac
     nohup env BODO_HOME="$home" T3CODE_HOME="$home/no-t3" \
       bun run bin/bodo.ts up --service --port "$port" --bind 127.0.0.1 --url "$public" \
       --no-tailscale --no-t3 >"$home/run.log" 2>&1 </dev/null &
   fi
   wait_for "$lane" 40
+  # A preview's branch knows nothing of fork/, so its built files are labelled from here
+  case "$lane" in
+    pr-*) bun "$WORKTREES/dev/fork/brand/brand.ts" "$PWD/dist/demo" "$lane" >>"$home/build.log" 2>&1 ||
+      { cat "$home/build.log" >&2; exit 1; } ;;
+  esac
   echo "$lane started: $url"
 }
 
