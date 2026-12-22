@@ -1048,7 +1048,9 @@ export function App() {
                         ? `${formatCount(filtered.failed)} ${filtered.failed === 1 ? "run failed" : "runs failed"}`
                         : filtered.todos.length > 0
                           ? `${formatCount(filtered.todos.length)} ${filtered.todos.length === 1 ? "task for you" : "tasks for you"}`
-                          : "Nothing needs you"}
+                          : hiddenNeedsCount > 0
+                            ? "Nothing here needs you"
+                            : "Nothing needs you"}
                 </p>
               </div>
 
