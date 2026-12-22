@@ -23,11 +23,13 @@ const ICONS = [
 ];
 
 export async function brand(outDir: string, lane: string): Promise<void> {
-  const copy = LANES[lane];
+  // pr-7 and friends: temporary previews of one open change
+  const pr = /^pr-(\d+)$/.exec(lane)?.[1];
+  const copy = pr ? { name: `Bodo PR ${pr}`, label: `PR ${pr}`, color: "#BE185D" } : LANES[lane];
   if (!copy) throw new Error(`Unknown BODO_LANE: ${lane}`);
 
   await Promise.all(
-    ICONS.map((file) => copyFile(path.join(import.meta.dir, lane, file), path.join(outDir, file)))
+    ICONS.map((file) => copyFile(path.join(import.meta.dir, pr ? "preview" : lane, file), path.join(outDir, file)))
   );
 
   const manifestFile = path.join(outDir, "manifest.json");
@@ -35,8 +37,10 @@ export async function brand(outDir: string, lane: string): Promise<void> {
   manifest.name = manifest.short_name = copy.name;
   await writeFile(manifestFile, JSON.stringify(manifest, null, 2) + "\n");
 
-  const root = path.resolve(import.meta.dir, "../..");
-  const id = Bun.spawnSync(["/bin/sh", path.join(root, "fork", "build-id.sh"), root]);
+  // The version is read from the copy that was built, two folders above its web files
+  const script = path.join(import.meta.dir, "..", "build-id.sh");
+  const channel = lane === "uat" || lane === "production" ? "beta" : "dev";
+  const id = Bun.spawnSync(["/bin/sh", script, path.resolve(outDir, "../.."), channel]);
   if (!id.success) throw new Error("fork/build-id.sh failed: " + id.stderr.toString());
   const label = `${copy.label} · ${id.stdout.toString().trim()}`;
 
@@ -56,3 +60,6 @@ export async function brand(outDir: string, lane: string): Promise<void> {
       .replace("</head>", `${style}\n  </head>`)
   );
 }
+
+// Previews are built from branches without this folder, so lane.sh runs it directly
+if (import.meta.main) await brand(process.argv[2]!, process.argv[3]!);

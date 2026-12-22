@@ -2,7 +2,7 @@
 # Redraws the icons of each copy. Needs rsvg-convert and magick; the results are committed.
 set -eu
 cd "$(dirname "$0")"
-for spec in dev:DEV:#B45309 uat:UAT:#6D28D9 production:PROD:#047857; do
+for spec in dev:DEV:#B45309 uat:UAT:#6D28D9 production:PROD:#047857 preview:PR:#BE185D; do
   lane="${spec%%:*}"; rest="${spec#*:}"; label="${rest%%:*}"; color="${rest#*:}"
   mkdir -p "$lane"
   # Bodo's mark, smaller and higher, with the copy's name under it. Square: phones round it themselves.
