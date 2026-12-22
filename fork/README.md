@@ -29,8 +29,21 @@ UAT has a private Tailscale address, reachable only by devices signed in to the 
 2. Save the address it prints in `~/.bodo-lanes/uat/url`, then `fork/lane.sh restart uat`
 
 The computer must be awake and UAT running. Tailscale remembers the address after a reboot, but the
-copies do not start by themselves: run `fork/lane.sh start uat`. To take the address away again:
+copies do not start by themselves unless UAT is set to (below). To take the address away again:
 `tailscale serve --https=8444 off`. Port 8443 belongs to the everyday Bodo.
+
+### Start UAT at login (macOS, off by default)
+
+`fork/lane.sh autostart uat on|off|status`
+
+`on` adds a login item, `~/Library/LaunchAgents/com.christianellehammer.bodo-uat.plist`, which runs
+`lane.sh start uat` from the `uat` copy at each login, and once right away. It logs to
+`~/.bodo-lanes/uat/autostart.log` (the server itself to `run.log` there). If the start fails, for
+example because the network is not up yet, it tries again every 30 seconds. Once it has started UAT
+it does not restart it, so `lane.sh stop uat` still works.
+
+`off` removes that file and nothing else: a running UAT keeps running, and data and logs stay.
+Run `on` again if bun or the worktrees move.
 
 ## Move work along
 
