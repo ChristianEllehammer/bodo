@@ -21,16 +21,42 @@ Each keeps its data in `~/.bodo-lanes/<name>` and has no link to T3. The everyda
 `~/.bodo`, port 4406, running brijr's version. Never run `bodo service install` from a copy, because
 it would take over the everyday Bodo's background service.
 
-### Try UAT on a phone
+### On a phone
 
-UAT has a private Tailscale address, reachable only by devices signed in to the owner's Tailscale:
+Each copy has a private Tailscale address, reachable only by devices signed in to the owner's Tailscale.
+Open it in Safari, then Share → Add to Home Screen.
 
-1. `tailscale serve --bg --https=8444 http://127.0.0.1:4430`
-2. Save the address it prints in `~/.bodo-lanes/uat/url`, then `fork/lane.sh restart uat`
+| Copy | Name on the phone | Colour | Tailscale port |
+| --- | --- | --- | --- |
+| everyday Bodo | Bodo | black | 8443 |
+| `dev` | Bodo Dev | orange | 8445 |
+| `uat` | Bodo UAT | purple | 8444 |
+| `production` | Bodo Prod | green | 8446 |
 
-The computer must be awake and UAT running. Tailscale remembers the address after a reboot, but the
-copies do not start by themselves: run `fork/lane.sh start uat`. To take the address away again:
-`tailscale serve --https=8444 off`. Port 8443 belongs to the everyday Bodo.
+To add one:
+
+1. `tailscale serve --bg --https=<port> http://127.0.0.1:<the copy's local port>`
+2. Save the address it prints in `~/.bodo-lanes/<copy>/url`, then `fork/lane.sh restart <copy>`
+
+To take it away: `tailscale serve --https=<port> off`. The computer must be awake. Tailscale
+remembers the addresses after a reboot.
+
+The name, icon and label come from `fork/brand/`, applied when `BODO_LANE` is set (lane.sh does that).
+`fork/brand/make-icons.sh` redraws the icons.
+
+### Start a copy at login (macOS, off by default)
+
+`fork/lane.sh autostart dev|uat|production on|off|status`
+
+`on` adds a login item, `~/Library/LaunchAgents/com.christianellehammer.bodo-<copy>.plist`, which runs
+`lane.sh start <copy>` from that copy at each login, and once right away. It logs to
+`~/.bodo-lanes/<copy>/autostart.log` (the server itself to `run.log` there). If the start fails, for
+example because the network is not up yet, it tries again every 30 seconds. Once it has started the
+copy it does not restart it, so `lane.sh stop` still works. While the login item is loaded,
+`lane.sh start` and `restart` go through it, so the server does not die with the shell that asked.
+
+`off` removes that file and nothing else: a running copy keeps running, and data and logs stay.
+Run `on` again if bun or the worktrees move.
 
 ## Move work along
 
