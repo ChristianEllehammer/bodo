@@ -35,11 +35,16 @@ export async function brand(outDir: string, lane: string): Promise<void> {
   manifest.name = manifest.short_name = copy.name;
   await writeFile(manifestFile, JSON.stringify(manifest, null, 2) + "\n");
 
-  // A coloured line along the top of the screen with the copy's name under it
+  const root = path.resolve(import.meta.dir, "../..");
+  const id = Bun.spawnSync(["/bin/sh", path.join(root, "fork", "build-id.sh"), root]);
+  if (!id.success) throw new Error("fork/build-id.sh failed: " + id.stderr.toString());
+  const label = `${copy.label} · ${id.stdout.toString().trim()}`;
+
+  // A coloured line along the top of the screen with the copy's name and build under it
   const style = `<style>
       body::before, body::after { position: fixed; pointer-events: none; z-index: 100; top: env(safe-area-inset-top, 0px); }
       body::before { content: ""; left: 0; right: 0; height: 3px; background: ${copy.color}; }
-      body::after { content: "${copy.label}"; left: 50%; transform: translateX(-50%); padding: 3px 10px 2px; border-radius: 0 0 8px 8px; background: ${copy.color}; color: #fff; font: 700 11px/1.2 system-ui, sans-serif; letter-spacing: 0.08em; }
+      body::after { content: "${label}"; white-space: nowrap; left: 50%; transform: translateX(-50%); padding: 3px 10px 2px; border-radius: 0 0 8px 8px; background: ${copy.color}; color: #fff; font: 700 11px/1.2 system-ui, sans-serif; letter-spacing: 0.04em; }
     </style>`;
   const indexFile = path.join(outDir, "index.html");
   const index = await readFile(indexFile, "utf8");
