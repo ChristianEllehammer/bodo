@@ -71,6 +71,7 @@ UAT's sample data. It uses local port 4500+n and Tailscale port 8500+n, and star
 others. With a git ref it previews that instead, under the number you give. Run `add` again to update
 it. `remove` takes away the address, login item and folder; its data stays in `~/.bodo-lanes/pr-<n>`.
 Only preview your own code: it runs on this Mac.
+A preview's build number counts only its own changes, so do not compare it with the other copies.
 
 ## Move work along
 

@@ -22,6 +22,22 @@ const ICONS = [
   "favicon.ico",
 ];
 
+// Writes the preview's number into its icon. A login item has a bare PATH, hence
+// the Homebrew fallback; without rsvg-convert the plain "PR" icons stay.
+async function numberIcons(outDir: string, label: string): Promise<void> {
+  const template = await readFile(path.join(import.meta.dir, "preview", "icon.svg"), "utf8");
+  const svg = template.replace(">PR</text>", `>${label}</text>`);
+  const icon = path.join(outDir, "icon.svg");
+  await writeFile(icon, svg);
+  await writeFile(path.join(outDir, "favicon.svg"), svg);
+  const rsvg = Bun.which("rsvg-convert") ?? "/opt/homebrew/bin/rsvg-convert";
+  if (!(await Bun.file(rsvg).exists())) return;
+  for (const [file, size] of [["apple-touch-icon", 180], ["icon-192", 192], ["icon-512", 512], ["icon-maskable-512", 512]] as const) {
+    const run = Bun.spawnSync([rsvg, "-w", `${size}`, "-h", `${size}`, icon, "-o", path.join(outDir, `${file}.png`)]);
+    if (!run.success) throw new Error(run.stderr.toString());
+  }
+}
+
 export async function brand(outDir: string, lane: string): Promise<void> {
   // pr-7 and friends: temporary previews of one open change
   const pr = /^pr-(\d+)$/.exec(lane)?.[1];
@@ -31,6 +47,8 @@ export async function brand(outDir: string, lane: string): Promise<void> {
   await Promise.all(
     ICONS.map((file) => copyFile(path.join(import.meta.dir, pr ? "preview" : lane, file), path.join(outDir, file)))
   );
+
+  if (pr) await numberIcons(outDir, copy.label);
 
   const manifestFile = path.join(outDir, "manifest.json");
   const manifest = JSON.parse(await readFile(manifestFile, "utf8"));
@@ -46,6 +64,7 @@ export async function brand(outDir: string, lane: string): Promise<void> {
 
   // A coloured line along the top of the screen with the copy's name and build under it
   const style = `<style>
+      .bodo-header { padding-top: calc(var(--bodo-header-inset) + 16px) !important; }
       body::before, body::after { position: fixed; pointer-events: none; z-index: 100; top: env(safe-area-inset-top, 0px); }
       body::before { content: ""; left: 0; right: 0; height: 3px; background: ${copy.color}; }
       body::after { content: "${label}"; white-space: nowrap; left: 50%; transform: translateX(-50%); padding: 3px 10px 2px; border-radius: 0 0 8px 8px; background: ${copy.color}; color: #fff; font: 700 11px/1.2 system-ui, sans-serif; letter-spacing: 0.04em; }
